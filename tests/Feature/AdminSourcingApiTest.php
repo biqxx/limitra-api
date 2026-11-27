@@ -178,6 +178,58 @@ class AdminSourcingApiTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_extension_import_discounts_catalog_and_variant_prices_without_changing_the_supplier_quote(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = Category::create(['name' => 'Audio', 'slug' => 'audio', 'active' => true]);
+        Http::fake(['https://rates.test/v6/latest/USD' => Http::response(['result' => 'success', 'rates' => ['NGN' => 1500]])]);
+
+        $payload = [
+            'source' => 'macys',
+            'external_product_id' => '123456',
+            'category_id' => $category->id,
+            'name' => 'Headphones',
+            'price' => 30,
+            'currency' => 'USD',
+            'publish' => true,
+            'update_existing' => false,
+            'variants' => [['sku' => 'MACYS-BLUE', 'price' => 35, 'selected_options' => ['Color' => 'Blue']]],
+        ];
+        $endpoint = '/api/v1/admin/sourcing/extension-import-with-discount';
+
+        $this->actingAs($admin, 'api')->postJson($endpoint, $payload + ['discount_percentage' => 100])
+            ->assertUnprocessable()->assertJsonValidationErrors('discount_percentage');
+        $this->assertDatabaseCount('products', 0);
+
+        $result = $this->postJson($endpoint, $payload + ['discount_percentage' => 12.5])
+            ->assertCreated()->assertJsonPath('data.product.status', 'active')->json('data');
+        $regular = (float) $result['current_price_quote']['proposed_price_ngn'];
+        $this->assertGreaterThan(0, $regular);
+        $this->assertSame($regular, (float) $result['product']['compare_at_price']);
+        $this->assertSame(round($regular * 0.875, 2), (float) $result['product']['price']);
+        $variant = Product::findOrFail($result['product']['id'])->variants()->firstOrFail();
+        $this->assertSame(round((float) $result['variants'][0]['proposed_price_ngn'] * 0.875, 2), (float) $variant->price);
+        $this->assertSame(30.0, (float) $result['supplier_price']);
+
+        $this->postJson($endpoint, $payload + ['discount_percentage' => 20])->assertConflict();
+        $this->assertDatabaseCount('products', 1);
+
+        $draft = $this->postJson($endpoint, array_replace($payload, [
+            'external_product_id' => '654321',
+            'publish' => false,
+            'discount_percentage' => 12.5,
+        ]))->assertCreated()->assertJsonPath('data.product.status', 'draft')->json('data');
+
+        $this->postJson('/api/v1/admin/sourcing/imports/'.$draft['id'].'/pricing/approve', [
+            'quote_id' => $draft['current_price_quote']['id'],
+        ])->assertOk();
+
+        $product = Product::findOrFail($draft['product']['id']);
+        $this->assertSame($draft['product']['price'], $product->price);
+        $this->assertSame($draft['product']['compare_at_price'], $product->compare_at_price);
+        $this->assertSame($variant->price, $product->variants()->firstOrFail()->price);
+    }
+
     public function test_admin_can_generate_a_reviewable_ai_product_draft(): void
     {
         $admin = User::factory()->admin()->create();

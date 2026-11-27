@@ -57,6 +57,9 @@ class SupplierProductImportService
         $description = array_key_exists('description', $attributes)
             ? $attributes['description']
             : ($supplierProduct['description'] ?? null);
+        if (isset($attributes['discount_percentage'])) {
+            $supplierProduct['extension_discount_percentage'] = (float) $attributes['discount_percentage'];
+        }
         $preparedQuote = $this->pricing->prepareQuote($supplierProduct, [
             'name' => $name,
             'description' => $description,
@@ -193,6 +196,10 @@ class SupplierProductImportService
                     'status' => 'active',
                     'stock' => max(1, $defaultStock),
                 ]);
+            }
+
+            if (isset($attributes['discount_percentage'])) {
+                $this->pricing->applyImportDiscount($product, (float) $quote->proposed_price_ngn, (float) $attributes['discount_percentage']);
             }
 
             return $source->load([

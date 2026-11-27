@@ -34,4 +34,7 @@ Route::middleware(['auth:api', 'active.session', 'permission:catalog.sourcing'])
         Route::post('extension-import', [ExtensionSourcingController::class, 'import'])
             ->middleware('throttle:30,1')
             ->name('extension.import');
+        Route::post('extension-import-with-discount', [ExtensionSourcingController::class, 'import'])
+            ->middleware('throttle:30,1')
+            ->name('extension.import-discount');
     });

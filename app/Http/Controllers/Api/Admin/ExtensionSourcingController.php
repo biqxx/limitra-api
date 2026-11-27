@@ -190,6 +190,8 @@ class ExtensionSourcingController extends BaseController
             'description' => ['nullable', 'string'],
             'seo_meta' => ['nullable', 'array'],
             'publish' => ['nullable', 'boolean'],
+            'discount_percentage' => [$request->routeIs('admin.sourcing.extension.import-discount') ? 'required' : 'nullable', 'numeric', 'gt:0', 'lt:100', 'decimal:0,2'],
+            'update_existing' => ['sometimes', 'boolean'],
             'stock' => ['nullable', 'integer', 'min:0'],
             'specifications' => ['nullable', 'array'],
             'specifications.*.name' => ['required', 'string', 'max:100'],
@@ -223,7 +225,7 @@ class ExtensionSourcingController extends BaseController
         $supplierProduct = $this->normalizeSupplierPayload($validated);
 
         try {
-            $source = $importer->importResolved($validated, $request->user(), $supplierProduct, true);
+            $source = $importer->importResolved($validated, $request->user(), $supplierProduct, ! isset($validated['discount_percentage']) && ($validated['update_existing'] ?? true));
         } catch (SupplierProductDataException $exception) {
             return $this->error(
                 $exception->getMessage(),
@@ -421,4 +423,3 @@ class ExtensionSourcingController extends BaseController
         return $score;
     }
 }
-

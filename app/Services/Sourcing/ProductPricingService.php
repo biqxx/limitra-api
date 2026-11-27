@@ -3,6 +3,7 @@
 namespace App\Services\Sourcing;
 
 use App\Models\Product\Category;
+use App\Models\Product\Product;
 use App\Models\Product\ProductPriceQuote;
 use App\Models\Product\ProductSource;
 use App\Models\Settings\BusinessSetting;
@@ -13,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use LogicException;
+use UnexpectedValueException;
 
 class ProductPricingService
 {
@@ -230,6 +232,7 @@ class ProductPricingService
         ])->save();
 
         if ($prepared['proposed_price_ngn'] !== null && $source->product?->status === 'draft') {
+            $extensionDiscount = $this->existingImportDiscount($source);
             $productUpdates = ['price' => $prepared['proposed_price_ngn']];
             if ($source->product->compare_at_price !== null && (float) $source->product->compare_at_price <= (float) $prepared['proposed_price_ngn']) {
                 $productUpdates['compare_at_price'] = null;
@@ -238,6 +241,9 @@ class ProductPricingService
             }
             $source->product->update($productUpdates);
             $this->syncVariantPricesForSource($source, (float) $prepared['proposed_price_ngn']);
+            if ($extensionDiscount !== null) {
+                $this->applyImportDiscount($source->product, (float) $prepared['proposed_price_ngn'], $extensionDiscount);
+            }
         }
 
         $this->auditEvents->record(
@@ -302,6 +308,9 @@ class ProductPricingService
             $supplierProduct['us_delivery_days_max'] = $source->delivery_days_max;
         }
 
+        if (isset($source->source_snapshot['extension_discount_percentage'])) {
+            $supplierProduct['extension_discount_percentage'] = $source->source_snapshot['extension_discount_percentage'];
+        }
         $source->source_snapshot = $supplierProduct;
         $source->save();
 
@@ -355,6 +364,7 @@ class ProductPricingService
                 'validation_status' => 'approved',
                 'sync_status' => 'imported',
             ])->save();
+            $extensionDiscount = $this->existingImportDiscount($lockedSource);
             $productUpdates = ['price' => $quote->approved_price_ngn, 'currency' => 'NGN'];
             if ($lockedSource->product->compare_at_price !== null && (float) $lockedSource->product->compare_at_price <= (float) $quote->approved_price_ngn) {
                 $productUpdates['compare_at_price'] = null;
@@ -363,6 +373,9 @@ class ProductPricingService
             }
             $lockedSource->product->update($productUpdates);
             $this->syncVariantPricesForSource($lockedSource, (float) $quote->approved_price_ngn);
+            if ($extensionDiscount !== null) {
+                $this->applyImportDiscount($lockedSource->product, (float) $quote->approved_price_ngn, $extensionDiscount);
+            }
 
             $this->auditEvents->record(
                 action: 'product_price.quote_approved',
@@ -480,6 +493,43 @@ class ProductPricingService
     private function minorToNaira(int $minor): float
     {
         return $minor / 100;
+    }
+
+    public function applyImportDiscount(Product $product, float $regularPrice, float $percentage): void
+    {
+        $discountedPrice = static function (float $price) use ($percentage): float {
+            $salePrice = round($price * (1 - $percentage / 100), 2);
+            if ($salePrice <= 0 || $salePrice >= $price) {
+                throw new UnexpectedValueException('The discount must produce a positive sale price below the regular price.');
+            }
+
+            return $salePrice;
+        };
+
+        $product->update([
+            'price' => $discountedPrice($regularPrice),
+            'compare_at_price' => $regularPrice,
+            'discount_starts_at' => null,
+            'discount_ends_at' => null,
+        ]);
+
+        foreach ($product->variants()->where('price', '>', 0)->get() as $variant) {
+            $variant->update(['price' => $discountedPrice((float) $variant->price)]);
+        }
+    }
+
+    private function existingImportDiscount(ProductSource $source): ?float
+    {
+        $percentage = $source->source_snapshot['extension_discount_percentage'] ?? null;
+        $product = $source->product;
+        if ($percentage === null || ! $product?->hasActiveDiscount() || $product->discount_starts_at || $product->discount_ends_at) {
+            return null;
+        }
+
+        // An administrator may have replaced the imported discount.
+        $expected = round((float) $product->compare_at_price * (1 - (float) $percentage / 100), 2);
+
+        return $expected === (float) $product->price ? (float) $percentage : null;
     }
 
     private function syncVariantPricesForSource(ProductSource $source, float $baseNgnPrice): void

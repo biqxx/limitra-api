@@ -495,6 +495,51 @@ class ProductPricingService
         return $minor / 100;
     }
 
+    public function landedCostNgnForProduct(Product $product): ?float
+    {
+        $quoteCost = $product->source()
+            ->with(['latestQuote'])
+            ->first()
+            ?->latestQuote
+            ?->cost_breakdown['total_cost_ngn'] ?? null;
+
+        if ($quoteCost !== null && is_numeric($quoteCost) && (float) $quoteCost > 0) {
+            return round((float) $quoteCost, 2);
+        }
+
+        if ($product->cost_price !== null && is_numeric($product->cost_price) && (float) $product->cost_price > 0) {
+            return round((float) $product->cost_price, 2);
+        }
+
+        return null;
+    }
+
+    public function assertDiscountPreservesProfit(Product $product, float $discountedPrice, ?float $regularPrice = null): void
+    {
+        $landedCost = $this->landedCostNgnForProduct($product);
+        if ($landedCost === null || $landedCost <= 0) {
+            return;
+        }
+
+        if ($discountedPrice <= $landedCost) {
+            $maxDiscountNote = '';
+            $base = $regularPrice ?? (float) ($product->compare_at_price ?: $product->price);
+            if ($base > $landedCost) {
+                $maxPct = floor((1 - ($landedCost / $base)) * 10000) / 100;
+                $maxDiscountNote = sprintf(' Maximum discount preserving profit is %.2f%%.', max(0.0, $maxPct));
+            }
+
+            throw new UnexpectedValueException(
+                sprintf(
+                    'Discounted price (₦%s) must remain above landed cost (₦%s) so profit stays positive.%s',
+                    number_format($discountedPrice, 2),
+                    number_format($landedCost, 2),
+                    $maxDiscountNote,
+                )
+            );
+        }
+    }
+
     public function applyImportDiscount(Product $product, float $regularPrice, float $percentage): void
     {
         $discountedPrice = static function (float $price) use ($percentage): float {
@@ -506,8 +551,11 @@ class ProductPricingService
             return $salePrice;
         };
 
+        $salePrice = $discountedPrice($regularPrice);
+        $this->assertDiscountPreservesProfit($product, $salePrice, $regularPrice);
+
         $product->update([
-            'price' => $discountedPrice($regularPrice),
+            'price' => $salePrice,
             'compare_at_price' => $regularPrice,
             'discount_starts_at' => null,
             'discount_ends_at' => null,

@@ -500,6 +500,15 @@ class ProductController extends BaseController
             ]);
         }
 
+        try {
+            app(\App\Services\Sourcing\ProductPricingService::class)
+                ->assertDiscountPreservesProfit($product, $discountedPrice, $originalPrice);
+        } catch (\UnexpectedValueException $exception) {
+            throw ValidationException::withMessages([
+                'discount_percentage' => [$exception->getMessage()],
+            ]);
+        }
+
         $actor = auth('api')->user();
         $product->recordEditor($actor?->id);
 

@@ -44,6 +44,10 @@ class MediaFile extends Model
 
     public function getUrlAttribute(): string
     {
+        if ($this->disk === 'public') {
+            return route('media.public', ['path' => ltrim((string) $this->path, '/')]);
+        }
+
         return Storage::disk($this->disk)->url($this->path);
     }
 }

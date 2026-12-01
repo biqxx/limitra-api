@@ -10,7 +10,7 @@ Route::get('/', function () {
 
 Route::get('l/{slug}', [AffiliateTrackingController::class, 'resolve'])->name('web.affiliate.track');
 
-Route::get('media/{path}', function (string $path) {
+$servePublicMedia = function (string $path) {
     if (str_contains($path, '..') || ! Storage::disk('public')->exists($path)) {
         abort(404);
     }
@@ -19,4 +19,7 @@ Route::get('media/{path}', function (string $path) {
         'Cache-Control' => 'public, max-age=31536000, immutable',
         'Access-Control-Allow-Origin' => '*',
     ]);
-})->where('path', '.*')->name('media.public');
+};
+
+Route::get('media/{path}', $servePublicMedia)->where('path', '.*')->name('media.public');
+Route::get('storage/{path}', $servePublicMedia)->where('path', '.*')->name('storage.public');

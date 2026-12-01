@@ -497,12 +497,16 @@ class ProductPricingService
 
     public function landedCostNgnForProduct(Product $product): ?float
     {
-        $quoteCost = $product->sources()
-            ->with(['latestQuote'])
+        $source = $product->sources()
+            ->with(['approvedPriceQuote', 'currentPriceQuote', 'priceQuotes'])
             ->latest('id')
-            ->first()
-            ?->latestQuote
-            ?->cost_breakdown['total_cost_ngn'] ?? null;
+            ->first();
+
+        $quoteCost = $source?->approvedPriceQuote?->cost_breakdown['total_cost_ngn']
+            ?? $source?->currentPriceQuote?->cost_breakdown['total_cost_ngn']
+            ?? $source?->priceQuotes?->first()?->cost_breakdown['total_cost_ngn']
+            ?? $source?->cost_breakdown['total_cost_ngn']
+            ?? null;
 
         if ($quoteCost !== null && is_numeric($quoteCost) && (float) $quoteCost > 0) {
             return round((float) $quoteCost, 2);

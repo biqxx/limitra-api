@@ -497,8 +497,9 @@ class ProductPricingService
 
     public function landedCostNgnForProduct(Product $product): ?float
     {
-        $quoteCost = $product->source()
+        $quoteCost = $product->sources()
             ->with(['latestQuote'])
+            ->latest('id')
             ->first()
             ?->latestQuote
             ?->cost_breakdown['total_cost_ngn'] ?? null;

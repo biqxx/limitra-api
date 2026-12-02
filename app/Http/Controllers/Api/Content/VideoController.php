@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class VideoController extends BaseController
 {
@@ -147,10 +148,20 @@ class VideoController extends BaseController
 
     public function adminIndex(Request $request): JsonResponse
     {
-        $paginator = Video::query()->latest('id')->paginate($request->integer('per_page', 20));
+        $paginator = Video::query()->latest('id')->paginate(max(1, min(100, $request->integer('per_page', 20))));
+        $totals = Video::query()->toBase()->selectRaw(
+            'SUM(views_count) AS views, SUM(likes_count) AS likes, SUM(shares_count) AS shares, SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS published',
+            ['published'],
+        )->first();
 
         return $this->success([
             'items' => $paginator->items(),
+            'totals' => [
+                'views' => (int) $totals->views,
+                'likes' => (int) $totals->likes,
+                'shares' => (int) $totals->shares,
+                'published' => (int) $totals->published,
+            ],
             'pagination' => [
                 'current_page' => $paginator->currentPage(),
                 'per_page' => $paginator->perPage(),
@@ -179,7 +190,7 @@ class VideoController extends BaseController
 
         $slug = Str::slug($validated['title']).'-'.strtolower(Str::random(5));
 
-        $video = Video::create([
+        $video = $this->saveVideo(new Video, [
             'title' => $validated['title'],
             'description' => $validated['description'] ?? null,
             'slug' => $slug,
@@ -192,7 +203,6 @@ class VideoController extends BaseController
             'status' => $validated['status'] ?? 'published',
         ]);
 
-        $this->ensureSingleFeatured($video);
         ContentController::invalidateHomeCache();
 
         return $this->success($video, 'Video created.', 201);
@@ -212,28 +222,80 @@ class VideoController extends BaseController
             'status' => ['nullable', 'in:draft,published'],
         ]);
 
-        $video->update($validated);
-        $fresh = $video->fresh();
-        $this->ensureSingleFeatured($fresh);
+        $video = $this->saveVideo($video, $validated);
         ContentController::invalidateHomeCache();
 
-        return $this->success($fresh, 'Video updated.');
+        return $this->success($video, 'Video updated.');
     }
 
-    private function ensureSingleFeatured(?Video $video): void
+    private function saveVideo(Video $video, array $attributes): Video
     {
-        if ($video && $video->is_featured) {
-            Video::where('id', '!=', $video->id)
-                ->where('is_featured', true)
-                ->update(['is_featured' => false]);
-        }
+        return DB::transaction(function () use ($video, $attributes): Video {
+            $this->lockVideoWrites();
+
+            if ($video->exists) {
+                $video = Video::query()->findOrFail($video->id);
+                if ($video->status === 'draft') {
+                    $video->is_featured = false;
+                }
+            }
+
+            $wasPublished = $video->status === 'published';
+            $video->fill($attributes);
+            $video->status ??= 'published';
+            if ($wasPublished && $video->status === 'draft') {
+                $this->requireOtherPublishedVideo($video);
+            }
+            $video->is_featured = $video->status === 'published' && (bool) $video->is_featured;
+            $video->save();
+
+            if ($video->is_featured) {
+                Video::query()->whereKeyNot($video->id)->where('is_featured', true)
+                    ->update(['is_featured' => false]);
+            } else {
+                $this->ensureMainVideo();
+            }
+
+            return $video->refresh();
+        }, 3);
     }
 
     public function destroy(Video $video): JsonResponse
     {
-        $video->delete();
+        DB::transaction(function () use ($video): void {
+            $this->lockVideoWrites();
+            $current = Video::query()->findOrFail($video->id);
+            if ($current->status === 'published') {
+                $this->requireOtherPublishedVideo($current);
+            }
+            $current->delete();
+            $this->ensureMainVideo();
+        }, 3);
         ContentController::invalidateHomeCache();
 
         return $this->success(null, 'Video deleted.');
+    }
+
+    private function lockVideoWrites(): void
+    {
+        if (DB::connection()->getDriverName() === 'pgsql') {
+            DB::statement('LOCK TABLE videos IN SHARE ROW EXCLUSIVE MODE');
+        }
+    }
+
+    private function requireOtherPublishedVideo(Video $video): void
+    {
+        if (! Video::query()->where('status', 'published')->whereKeyNot($video->id)->exists()) {
+            throw ValidationException::withMessages(['status' => 'Publish another video before removing the only published video.']);
+        }
+    }
+
+    private function ensureMainVideo(): void
+    {
+        $main = Video::query()->where('status', 'published')
+            ->orderByDesc('is_featured')->latest('id')->first();
+        if ($main && ! $main->is_featured) {
+            $main->update(['is_featured' => true]);
+        }
     }
 }

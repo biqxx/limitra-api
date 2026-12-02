@@ -77,6 +77,30 @@ class StorefrontContentTest extends TestCase
             ->assertJsonPath('data.title', 'Terms of Service');
     }
 
+    public function test_admin_can_find_and_publish_help_faq_by_slug(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($admin, 'api');
+
+        $body = json_encode([['How do I track my order?', 'Open My Orders.']]);
+        $id = $this->postJson('/api/v1/admin/content', [
+            'title' => 'Help Center FAQ',
+            'slug' => 'help-center-faq',
+            'body' => $body,
+            'status' => 'published',
+        ])->assertCreated()->json('data.id');
+
+        ContentEntry::create(['slug' => 'another-content-entry', 'title' => 'Another entry']);
+        $this->getJson('/api/v1/admin/content?slug=help-center-faq&per_page=1')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $id);
+        $this->getJson('/api/v1/content/help-center-faq')->assertOk()->assertJsonPath('data.body', $body);
+
+        $this->putJson("/api/v1/admin/content/$id", ['body' => '[]', 'status' => 'published'])->assertOk();
+        $this->getJson('/api/v1/content/help-center-faq')->assertOk()->assertJsonPath('data.body', '[]');
+    }
+
     public function test_blog_post_lifecycle_and_public_filtering(): void
     {
         $admin = User::factory()->create(['role' => 'admin']);
@@ -112,6 +136,78 @@ class StorefrontContentTest extends TestCase
             ])
             ->assertOk()
             ->assertJsonPath('data.title', 'E-Commerce Trends 2026 (Updated)');
+    }
+
+    public function test_home_videos_follow_admin_visibility_and_main_selection(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($admin, 'api');
+
+        $main = $this->postJson('/api/v1/admin/videos', [
+            'title' => 'Original main',
+            'url' => 'https://example.com/main.mp4',
+            'is_featured' => true,
+        ])->assertCreated()->json('data.id');
+
+        $regular = [];
+        for ($index = 1; $index <= 5; $index++) {
+            $regular[] = Video::create([
+                'title' => "Video $index",
+                'slug' => "video-$index",
+                'url' => 'https://example.com/video.mp4',
+                'status' => 'published',
+            ])->id;
+        }
+
+        $draft = $this->postJson('/api/v1/admin/videos', [
+            'title' => 'New main candidate',
+            'url' => 'https://example.com/draft.mp4',
+            'status' => 'draft',
+            'is_featured' => true,
+        ])->assertCreated()->assertJsonPath('data.is_featured', false)->json('data.id');
+
+        $this->patchJson("/api/v1/admin/videos/$draft", ['is_featured' => true])
+            ->assertOk()->assertJsonPath('data.is_featured', false);
+        $this->getJson('/api/v1/home')->assertOk()
+            ->assertJsonCount(4, 'data.featured_videos')
+            ->assertJsonPath('data.featured_videos.0.id', $main)
+            ->assertJsonPath('data.featured_videos.1.id', $regular[4])
+            ->assertJsonPath('data.featured_videos.3.id', $regular[2]);
+        $this->getJson("/api/v1/videos/$draft")->assertNotFound();
+
+        $this->patchJson("/api/v1/admin/videos/$draft", ['status' => 'published'])
+            ->assertOk()->assertJsonPath('data.is_featured', false);
+        $this->patchJson("/api/v1/admin/videos/$draft", ['is_featured' => true])
+            ->assertOk()->assertJsonPath('data.is_featured', true);
+        $this->assertDatabaseHas('videos', ['id' => $main, 'is_featured' => false]);
+        $this->getJson('/api/v1/home')->assertOk()->assertJsonPath('data.featured_videos.0.id', $draft);
+
+        $this->patchJson("/api/v1/admin/videos/$draft", ['status' => 'draft'])
+            ->assertOk()->assertJsonPath('data.is_featured', false);
+        $this->getJson('/api/v1/home')->assertOk()
+            ->assertJsonCount(4, 'data.featured_videos')
+            ->assertJsonPath('data.featured_videos.0.id', $regular[4])
+            ->assertJsonPath('data.featured_videos.0.is_featured', true);
+        $this->getJson('/api/v1/admin/videos?page=2&per_page=2')->assertOk()
+            ->assertJsonPath('data.pagination.total', 7)
+            ->assertJsonPath('data.pagination.current_page', 2)
+            ->assertJsonPath('data.totals.published', 6);
+    }
+
+    public function test_first_published_video_becomes_main_and_cannot_be_removed_without_a_replacement(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => 'admin']), 'api');
+        $main = $this->postJson('/api/v1/admin/videos', [
+            'title' => 'First video',
+            'url' => 'https://example.com/video.mp4',
+            'status' => 'published',
+        ])->assertCreated()->assertJsonPath('data.is_featured', true)->json('data.id');
+
+        $this->patchJson("/api/v1/admin/videos/$main", ['status' => 'draft'])
+            ->assertUnprocessable()->assertJsonValidationErrors('status');
+        $this->deleteJson("/api/v1/admin/videos/$main")
+            ->assertUnprocessable()->assertJsonValidationErrors('status');
+        $this->getJson('/api/v1/home')->assertOk()->assertJsonPath('data.featured_videos.0.id', $main);
     }
 
     public function test_video_events_and_counters(): void

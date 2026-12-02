@@ -25,7 +25,7 @@ class AssignRoleMemberRequest extends AccessControlRequest
                 'nullable', 'integer', 'required_without:email',
                 Rule::exists(User::class, 'id'),
             ],
-            'name' => ['required_without:user_id', 'string', 'max:120'],
+            'name' => ['nullable', 'string', 'max:120'],
             'email' => ['required_without:user_id', 'string', 'email', 'max:255'],
         ];
     }

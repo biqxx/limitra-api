@@ -34,7 +34,7 @@ class ContentController extends BaseController
     {
         $channel = (string) $request->input('channel', 'web');
         $version = (string) Cache::get('storefront:home:version', '1');
-        $cacheKey = "storefront:home:v{$version}:{$channel}";
+        $cacheKey = "storefront:home:2:v{$version}:{$channel}";
 
         $payload = Cache::remember($cacheKey, 1800, function () use ($channel): array {
             $now = now();
@@ -62,7 +62,12 @@ class ContentController extends BaseController
                 ->limit(3)
                 ->get(['id', 'code', 'name', 'type', 'value', 'starts_at', 'ends_at']);
 
-            $featuredVideos = Video::query()->where('status', 'published')->where('is_featured', true)->limit(4)->get();
+            $featuredVideos = Video::query()
+                ->where('status', 'published')
+                ->orderByDesc('is_featured')
+                ->latest('id')
+                ->limit(4)
+                ->get();
 
             return [
                 'channel' => $channel,
@@ -84,6 +89,10 @@ class ContentController extends BaseController
     public function index(Request $request): JsonResponse
     {
         $query = ContentEntry::query()->latest('id');
+
+        if ($request->filled('slug')) {
+            $query->where('slug', $request->string('slug')->toString());
+        }
 
         if ($request->filled('status')) {
             $query->where('status', (string) $request->input('status'));

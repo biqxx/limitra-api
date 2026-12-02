@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Validation\ValidationException;
 
 class RoleMemberController extends BaseController
 {
@@ -50,7 +51,7 @@ class RoleMemberController extends BaseController
         /** @var User $actor */
         $actor = $request->user('api');
 
-        if ($request->filled('email')) {
+        if ($request->filled('name')) {
             $invitation = $this->invitations->create($actor, [
                 'name' => $request->validated('name'),
                 'email' => $request->validated('email'),
@@ -64,7 +65,14 @@ class RoleMemberController extends BaseController
             );
         }
 
-        $user = User::query()->findOrFail($request->integer('user_id'));
+        if ($request->filled('email')) {
+            $user = User::query()->whereRaw('LOWER(email) = ?', [$request->validated('email')])->first();
+            if (! $user) {
+                throw ValidationException::withMessages(['email' => 'No existing user was found with that email address.']);
+            }
+        } else {
+            $user = User::query()->findOrFail($request->integer('user_id'));
+        }
         $this->accessControl->addMember($actor, $role, $user);
 
         $member = $role->users()->with('profile')->findOrFail($user->getKey());

@@ -65,6 +65,22 @@ class RoleMembershipApiTest extends TestCase
         )->assertConflict();
     }
 
+    public function test_staff_can_be_assigned_by_email_without_inviting_them(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $staff = User::factory()->staff()->create(['email' => 'existing@example.com']);
+        $role = Role::factory()->create();
+        $url = "/api/v1/admin/roles/{$role->id}/members";
+
+        $this->actingAs($admin, 'api')->postJson($url, ['email' => ' EXISTING@example.com '])
+            ->assertCreated()->assertJsonPath('data.id', $staff->id);
+        $this->assertDatabaseHas('role_user', ['user_id' => $staff->id, 'role_id' => $role->id]);
+        $this->assertDatabaseCount('staff_invitations', 0);
+
+        $this->postJson($url, ['email' => 'missing@example.com'])
+            ->assertUnprocessable()->assertJsonValidationErrors('email');
+    }
+
     public function test_replacing_staff_operational_role_preserves_primary_system_role(): void
     {
         $admin = User::factory()->admin()->create();

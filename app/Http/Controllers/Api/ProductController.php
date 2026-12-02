@@ -71,6 +71,7 @@ class ProductController extends BaseController
             'sort_by' => ['nullable', 'in:id,price,name,created_at,average_rating,review_count'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
             'per_page' => ['nullable', 'integer', 'between:1,100'],
+            'summary' => ['nullable', 'boolean'],
         ]);
 
         [$sortBy, $sortDir] = $this->resolveSort($request);
@@ -81,7 +82,10 @@ class ProductController extends BaseController
         $brands = is_array($brands) ? $brands : array_filter(array_map('trim', explode(',', $brands)));
 
         $data = $this->catalogCache->rememberProducts('index', $request->query(), function () use ($request, $sortBy, $sortDir, $search, $minPrice, $maxPrice, $brands): array {
-            $products = Product::with('category.image', 'subcategory.image', 'productImages', 'variants')
+            $summary = $request->boolean('summary');
+            $products = ($summary
+                ? Product::with('category', 'subcategory', 'productImages')->withCount('variants')
+                : Product::with('category.image', 'subcategory.image', 'productImages', 'variants'))
                 ->where('status', 'active')
                 ->when($request->filled('subcategory_id'), fn ($q) => $q->where('subcategory_id', $request->integer('subcategory_id')))
                 ->when($request->filled('subcategory_slug'), fn ($q) => $q->whereHas('subcategory', fn ($subquery) => $subquery->where('slug', $request->input('subcategory_slug'))))

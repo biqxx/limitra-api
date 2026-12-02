@@ -43,7 +43,7 @@ class MicrostoreChatController extends BaseController
             $conversation->update(['customer_unread_count' => 0]);
         }
 
-        $conversation->load(['messages.sender:id,name,username']);
+        $conversation->load(['messages.sender:id,first_name,last_name,username']);
 
         return $this->success([
             'conversation' => $conversation,
@@ -93,7 +93,7 @@ class MicrostoreChatController extends BaseController
             $conversation->increment('owner_unread_count');
             $conversation->update(['last_message_at' => now()]);
 
-            return $msg->load('sender:id,name,username');
+            return $msg->load('sender:id,first_name,last_name,username');
         });
 
         return $this->success($message, 'Message sent to store owner.', 201);
@@ -115,7 +115,7 @@ class MicrostoreChatController extends BaseController
         $perPage = min(max($request->integer('per_page', 20), 1), 100);
 
         $paginator = MicrostoreConversation::query()
-            ->with(['customer:id,name,username,email', 'latestMessage'])
+            ->with(['customer:id,first_name,last_name,username,email', 'latestMessage'])
             ->where('microstore_id', $microstore->id)
             ->orderByDesc('last_message_at')
             ->orderByDesc('id')
@@ -148,7 +148,7 @@ class MicrostoreChatController extends BaseController
         $microstore = $this->ownedStoreOrFail($request);
 
         $conversation = MicrostoreConversation::query()
-            ->with(['customer:id,name,username,email', 'messages.sender:id,name,username'])
+            ->with(['customer:id,first_name,last_name,username,email', 'messages.sender:id,first_name,last_name,username'])
             ->where('microstore_id', $microstore->id)
             ->findOrFail($conversationId);
 
@@ -199,7 +199,7 @@ class MicrostoreChatController extends BaseController
             $conversation->increment('customer_unread_count');
             $conversation->update(['last_message_at' => now()]);
 
-            return $msg->load('sender:id,name,username');
+            return $msg->load('sender:id,first_name,last_name,username');
         });
 
         return $this->success($message, 'Reply sent.', 201);

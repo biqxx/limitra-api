@@ -50,7 +50,7 @@ class MediaController extends BaseController
     public function store(Request $request): JsonResponse
     {
         $request->validate([
-            'file' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,gif,pdf,mp4,mov,webm', 'max:20480'], // max 20MB
+            'file' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,gif,pdf,mp4,mov,webm', 'max:51200'], // max 50MB
             'folder' => ['nullable', 'string', 'max:100', 'regex:/^[a-zA-Z0-9_\-\/]+$/'],
             'title' => ['nullable', 'string', 'max:255'],
             'alt' => ['nullable', 'string', 'max:255'],

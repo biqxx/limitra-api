@@ -166,6 +166,7 @@ class VideoController extends BaseController
     {
         $validated = $request->validate([
             'title' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string', 'max:2000'],
             'url' => ['required', 'url', 'max:500'],
             'thumbnail_url' => ['nullable', 'url', 'max:500'],
             'category' => ['nullable', 'string', 'max:100'],
@@ -180,6 +181,7 @@ class VideoController extends BaseController
 
         $video = Video::create([
             'title' => $validated['title'],
+            'description' => $validated['description'] ?? null,
             'slug' => $slug,
             'url' => $validated['url'],
             'thumbnail_url' => $validated['thumbnail_url'] ?? null,
@@ -190,6 +192,7 @@ class VideoController extends BaseController
             'status' => $validated['status'] ?? 'published',
         ]);
 
+        $this->ensureSingleFeatured($video);
         ContentController::invalidateHomeCache();
 
         return $this->success($video, 'Video created.', 201);
@@ -199,6 +202,7 @@ class VideoController extends BaseController
     {
         $validated = $request->validate([
             'title' => ['sometimes', 'string', 'max:255'],
+            'description' => ['nullable', 'string', 'max:2000'],
             'url' => ['sometimes', 'url', 'max:500'],
             'thumbnail_url' => ['nullable', 'url', 'max:500'],
             'category' => ['nullable', 'string', 'max:100'],
@@ -209,9 +213,20 @@ class VideoController extends BaseController
         ]);
 
         $video->update($validated);
+        $fresh = $video->fresh();
+        $this->ensureSingleFeatured($fresh);
         ContentController::invalidateHomeCache();
 
-        return $this->success($video->fresh(), 'Video updated.');
+        return $this->success($fresh, 'Video updated.');
+    }
+
+    private function ensureSingleFeatured(?Video $video): void
+    {
+        if ($video && $video->is_featured) {
+            Video::where('id', '!=', $video->id)
+                ->where('is_featured', true)
+                ->update(['is_featured' => false]);
+        }
     }
 
     public function destroy(Video $video): JsonResponse

@@ -10,6 +10,7 @@ class Video extends Model
     protected $fillable = [
         'slug',
         'title',
+        'description',
         'url',
         'thumbnail_url',
         'category',

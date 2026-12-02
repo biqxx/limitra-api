@@ -76,7 +76,7 @@ class OnboardingNotificationsTest extends TestCase
         Notification::assertSentTo($user, AffiliateApplicationSubmittedNotification::class);
 
         $this->actingAs($admin, 'api')
-            ->postJson("/api/v1/admin/affiliates/applications/{$applicationId}/approve", [
+            ->postJson("/api/v1/admin/affiliate-applications/{$applicationId}/approve", [
                 'admin_notes' => 'Approved for affiliate program.',
             ])
             ->assertOk();
@@ -84,4 +84,3 @@ class OnboardingNotificationsTest extends TestCase
         Notification::assertSentTo($user, AffiliateApplicationStatusNotification::class);
     }
 }
-

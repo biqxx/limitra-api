@@ -68,6 +68,37 @@ class AffiliateOperationsAdminTest extends TestCase
         ]);
     }
 
+    public function test_pending_queue_is_filtered_before_pagination_and_a_decision_cannot_be_repeated(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $user = User::factory()->create(['email' => 'applicant@example.com']);
+        $pending = AffiliateApplication::create([
+            'user_id' => $user->id,
+            'status' => 'pending',
+            'promotion_channels' => ['blog'],
+        ]);
+        AffiliateApplication::create([
+            'user_id' => $user->id,
+            'status' => 'approved',
+            'promotion_channels' => ['video'],
+        ]);
+
+        $url = '/api/v1/admin/affiliate-applications';
+        $this->actingAs($admin, 'api')->getJson("$url?status=pending&search=APPLICANT&per_page=1")
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $pending->id);
+
+        $reviewUrl = "$url/{$pending->id}";
+        $this->postJson("$reviewUrl/reject", ['admin_notes' => 'Review complete.'])
+            ->assertOk()->assertJsonPath('data.status', 'rejected');
+        $this->postJson("$reviewUrl/approve")->assertUnprocessable();
+        $this->postJson("$reviewUrl/reject")->assertUnprocessable();
+        $this->getJson("$url?status=pending")->assertOk()->assertJsonCount(0, 'data.items');
+        $this->getJson("$url?status=rejected")->assertOk()->assertJsonPath('data.items.0.id', $pending->id);
+        $this->assertDatabaseMissing('affiliates', ['user_id' => $user->id]);
+    }
+
     public function test_admin_can_review_and_mark_paid_withdrawal(): void
     {
         $admin = User::factory()->create(['role' => 'admin']);

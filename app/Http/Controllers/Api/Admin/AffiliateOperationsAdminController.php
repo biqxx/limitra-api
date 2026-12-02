@@ -8,8 +8,8 @@ use App\Models\Affiliate\AffiliateApplication;
 use App\Models\Affiliate\AffiliateResource;
 use App\Models\Affiliate\AffiliateWithdrawal;
 use App\Models\User\Role;
-use App\Notifications\Affiliate\AffiliateWithdrawalPaidNotification;
 use App\Notifications\Affiliate\AffiliateApplicationStatusNotification;
+use App\Notifications\Affiliate\AffiliateWithdrawalPaidNotification;
 use App\Notifications\Affiliate\AffiliateWithdrawalRejectedNotification;
 use App\Services\Admin\AuditEventService;
 use App\Services\Affiliate\AffiliateLedgerService;
@@ -33,23 +33,28 @@ class AffiliateOperationsAdminController extends BaseController
 
     public function applications(Request $request): JsonResponse
     {
+        $filters = $request->validate([
+            'status' => ['sometimes', 'in:pending,approved,rejected'],
+            'search' => ['nullable', 'string', 'max:255'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
         $query = AffiliateApplication::query()
             ->with(['user:id,email,username', 'reviewer:id,email,username'])
             ->latest('id');
 
-        if ($request->filled('status')) {
-            $query->where('status', (string) $request->input('status'));
+        if (isset($filters['status'])) {
+            $query->where('status', $filters['status']);
         }
 
-        if ($request->filled('search')) {
-            $search = (string) $request->input('search');
+        if (filled($filters['search'] ?? null)) {
+            $search = Str::lower(trim($filters['search']));
             $query->whereHas('user', function ($uq) use ($search): void {
-                $uq->where('email', 'like', "%{$search}%")
-                    ->orWhere('username', 'like', "%{$search}%");
+                $uq->whereRaw('LOWER(email) LIKE ?', ["%{$search}%"])
+                    ->orWhereRaw('LOWER(username) LIKE ?', ["%{$search}%"]);
             });
         }
 
-        $paginator = $query->paginate($request->integer('per_page', 20));
+        $paginator = $query->paginate($filters['per_page'] ?? 20);
 
         return $this->success([
             'items' => $paginator->items(),
@@ -73,14 +78,18 @@ class AffiliateOperationsAdminController extends BaseController
 
     public function approveApplication(Request $request, AffiliateApplication $application, AuditEventService $audits): JsonResponse
     {
-        if ($application->status === 'approved') {
-            return $this->error('Application is already approved.', 422);
-        }
-
+        $validated = $request->validate(['admin_notes' => ['nullable', 'string', 'max:2000']]);
         $admin = $request->user('api');
 
-        return DB::transaction(function () use ($application, $admin, $request, $audits): JsonResponse {
-            $user = $application->user;
+        return DB::transaction(function () use ($application, $admin, $validated, $audits): JsonResponse {
+            $application = AffiliateApplication::query()->lockForUpdate()->findOrFail($application->id);
+            if ($application->status !== 'pending') {
+                return $this->error('Only pending applications can be reviewed.', 422);
+            }
+            $user = $application->user()->lockForUpdate()->first();
+            if (! $user) {
+                return $this->error('The applicant account is no longer available.', 422);
+            }
 
             $affiliate = Affiliate::firstOrCreate(
                 ['user_id' => $user->id],
@@ -93,8 +102,7 @@ class AffiliateOperationsAdminController extends BaseController
                 ]
             );
 
-            $user->role = 'affiliate';
-            $user->save();
+            $user->update(['role' => 'affiliate']);
 
             $role = Role::firstOrCreate(
                 ['name' => 'affiliate'],
@@ -115,14 +123,14 @@ class AffiliateOperationsAdminController extends BaseController
                 'status' => 'approved',
                 'reviewed_by' => $admin->id,
                 'reviewed_at' => now(),
-                'admin_notes' => $request->input('admin_notes', $application->admin_notes),
+                'admin_notes' => $validated['admin_notes'] ?? $application->admin_notes,
             ]);
 
             $audits->record(
                 action: 'affiliate_application.approved',
                 actor: $admin,
                 subject: $application,
-                reason: $request->input('admin_notes'),
+                reason: $validated['admin_notes'] ?? null,
                 before: $before,
                 after: $application->fresh()->toArray(),
             );
@@ -139,32 +147,36 @@ class AffiliateOperationsAdminController extends BaseController
 
     public function rejectApplication(Request $request, AffiliateApplication $application, AuditEventService $audits): JsonResponse
     {
-        if ($application->status === 'approved') {
-            return $this->error('Cannot reject an already approved application.', 422);
-        }
-
+        $validated = $request->validate(['admin_notes' => ['nullable', 'string', 'max:2000']]);
         $admin = $request->user('api');
-        $before = $application->toArray();
 
-        $application->update([
-            'status' => 'rejected',
-            'reviewed_by' => $admin->id,
-            'reviewed_at' => now(),
-            'admin_notes' => $request->input('admin_notes', $application->admin_notes),
-        ]);
+        return DB::transaction(function () use ($application, $admin, $validated, $audits): JsonResponse {
+            $application = AffiliateApplication::query()->lockForUpdate()->findOrFail($application->id);
+            if ($application->status !== 'pending') {
+                return $this->error('Only pending applications can be reviewed.', 422);
+            }
+            $before = $application->toArray();
 
-        $audits->record(
-            action: 'affiliate_application.rejected',
-            actor: $admin,
-            subject: $application,
-            reason: $request->input('admin_notes'),
-            before: $before,
-            after: $application->fresh()->toArray(),
-        );
+            $application->update([
+                'status' => 'rejected',
+                'reviewed_by' => $admin->id,
+                'reviewed_at' => now(),
+                'admin_notes' => $validated['admin_notes'] ?? $application->admin_notes,
+            ]);
 
-        $application->user?->notify(new AffiliateApplicationStatusNotification('rejected', null, $application->admin_notes));
+            $audits->record(
+                action: 'affiliate_application.rejected',
+                actor: $admin,
+                subject: $application,
+                reason: $validated['admin_notes'] ?? null,
+                before: $before,
+                after: $application->fresh()->toArray(),
+            );
 
-        return $this->success($application->fresh()->load('reviewer:id,email,username'), 'Affiliate application rejected.');
+            DB::afterCommit(fn () => $application->user?->notify(new AffiliateApplicationStatusNotification('rejected', null, $application->admin_notes)));
+
+            return $this->success($application->fresh()->load('reviewer:id,email,username'), 'Affiliate application rejected.');
+        });
     }
 
     // ── Withdrawals ─────────────────────────────────────────────────────────────

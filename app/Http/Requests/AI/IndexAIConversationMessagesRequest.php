@@ -24,6 +24,7 @@ class IndexAIConversationMessagesRequest extends FormRequest
     {
         return [
             'cursor' => ['sometimes', 'string'],
+            'after_id' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ];
     }

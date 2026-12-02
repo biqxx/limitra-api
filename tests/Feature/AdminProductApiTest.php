@@ -147,6 +147,35 @@ class AdminProductApiTest extends TestCase
             ->assertJsonPath('data.items.0.variants.0.attributes', ['Color' => 'Red', 'Size' => 'Medium']);
     }
 
+    public function test_admin_can_rename_a_variant_without_replacing_its_id(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = $this->category();
+        $product = $this->product($category);
+        $otherProduct = $this->product($category);
+        $attributes = [
+            'sku' => 'ORIGINAL-SKU',
+            'attributes' => ['Size' => 'Medium'],
+            'price' => 25000,
+            'stock' => 4,
+        ];
+        $variant = $product->variants()->create($attributes);
+        $foreignVariant = $otherProduct->variants()->create(array_replace($attributes, ['sku' => 'FOREIGN-SKU']));
+
+        $payload = fn (int $id): array => ['variants' => [array_replace($attributes, ['id' => $id, 'sku' => 'RENAMED-SKU'])]];
+
+        $this->actingAs($admin, 'api')->patchJson("/api/v1/admin/products/{$product->id}", $payload($foreignVariant->id))
+            ->assertUnprocessable()->assertJsonValidationErrors('variants.0.id');
+
+        $this->actingAs($admin, 'api')->patchJson("/api/v1/admin/products/{$product->id}", $payload($variant->id))
+            ->assertOk()
+            ->assertJsonPath('data.variants.0.id', $variant->id)
+            ->assertJsonPath('data.variants.0.sku', 'RENAMED-SKU');
+
+        $this->assertDatabaseHas('product_variants', ['id' => $variant->id, 'sku' => 'RENAMED-SKU']);
+        $this->assertSame(1, $product->variants()->count());
+    }
+
     private function category(): Category
     {
         return Category::query()->create([

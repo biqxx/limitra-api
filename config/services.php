@@ -84,7 +84,7 @@ return [
     'facebook' => [
         'client_id' => env('FACEBOOK_CLIENT_ID'),
         'client_secret' => env('FACEBOOK_CLIENT_SECRET'),
-        'redirect' => env('FACEBOOK_REDIRECT_URI', env('APP_URL', 'http://localhost').'/api/v1/auth/social/facebook/callback'),
+        'redirect' => env('FACEBOOK_REDIRECT_URI', rtrim(env('FRONTEND_URL', env('APP_URL', 'http://localhost')), '/').'/auth/callback?provider=facebook'),
     ],
 
     'apple' => [

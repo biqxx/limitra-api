@@ -84,6 +84,7 @@ class StorefrontContentTest extends TestCase
         $post = BlogPost::create([
             'title' => 'E-Commerce Trends 2026',
             'slug' => 'ecommerce-trends-2026',
+            'author_id' => $admin->id,
             'excerpt' => 'Key trends in global trade',
             'content' => 'Full article contents on logistics and payments...',
             'category' => 'Technology',
@@ -94,11 +95,15 @@ class StorefrontContentTest extends TestCase
         $this->getJson('/api/v1/blog/posts?category=Technology')
             ->assertOk()
             ->assertJsonPath('data.pagination.total', 1)
-            ->assertJsonPath('data.items.0.slug', 'ecommerce-trends-2026');
+            ->assertJsonPath('data.items.0.slug', 'ecommerce-trends-2026')
+            ->assertJsonPath('data.items.0.author.username', $admin->username)
+            ->assertJsonMissingPath('data.items.0.author.email');
 
         $this->getJson('/api/v1/blog/posts/ecommerce-trends-2026')
             ->assertOk()
-            ->assertJsonPath('data.title', 'E-Commerce Trends 2026');
+            ->assertJsonPath('data.title', 'E-Commerce Trends 2026')
+            ->assertJsonPath('data.author.username', $admin->username)
+            ->assertJsonMissingPath('data.author.email');
 
         // Admin can update
         $this->actingAs($admin, 'api')

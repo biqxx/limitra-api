@@ -55,13 +55,14 @@ class WebConversationService
         }, 3);
     }
 
-    public function messages(Conversation $conversation, ?User $user, int $perPage, ?string $guestToken = null): CursorPaginator
+    public function messages(Conversation $conversation, ?User $user, int $perPage, ?string $guestToken = null, ?int $afterId = null): CursorPaginator
     {
         $this->assertOwnerOrStaff($conversation, $user, $guestToken);
 
         return $conversation->messages()
             ->whereIn('role', ['user', 'assistant'])
             ->whereNull('tool_calls')
+            ->when($afterId !== null, fn ($query) => $query->where('id', '>', $afterId))
             ->oldest('id')
             ->cursorPaginate($perPage);
     }

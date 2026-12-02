@@ -13,6 +13,7 @@ class AIConversationMessageResource extends JsonResource
 
         return [
             'id' => $this->id,
+            'request_message_id' => $this->request_message_id,
             'role' => $this->role,
             'content' => $this->content,
             'products' => $metadata['products'] ?? [],

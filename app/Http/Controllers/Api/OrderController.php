@@ -33,7 +33,7 @@ class OrderController extends BaseController
     public function index(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'status' => ['sometimes', 'in:pending_payment,confirmed,processing,shipped,in_transit,delivered,cancelled'],
+            'status' => ['sometimes', 'in:active,pending_payment,confirmed,processing,shipped,in_transit,delivered,cancelled'],
             'from_date' => ['sometimes', 'date'],
             'to_date' => ['sometimes', 'date', 'after_or_equal:from_date'],
             'q' => ['sometimes', 'string', 'max:100'],
@@ -42,7 +42,9 @@ class OrderController extends BaseController
         $search = isset($data['q']) ? '%'.$data['q'].'%' : null;
         $orders = Order::with(['items', 'latestPayment', 'shipment', 'reservations', 'refunds'])
             ->where('user_id', auth('api')->id())
-            ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
+            ->when($data['status'] ?? null, fn ($query, $status) => $status === 'active'
+                ? $query->whereNotIn('status', ['delivered', 'cancelled'])
+                : $query->where('status', $status))
             ->when($data['from_date'] ?? null, fn ($query, $date) => $query->whereDate('created_at', '>=', $date))
             ->when($data['to_date'] ?? null, fn ($query, $date) => $query->whereDate('created_at', '<=', $date))
             ->when($search, fn ($query) => $query->where(function ($query) use ($search) {

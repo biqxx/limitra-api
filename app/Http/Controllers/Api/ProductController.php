@@ -356,6 +356,7 @@ class ProductController extends BaseController
             'images.*' => ['string'],
             'seo_meta' => ['nullable', 'array'],
             'variants' => ['sometimes', 'array'],
+            'variants.*.id' => ['sometimes', 'integer', 'distinct', Rule::exists('product_variants', 'id')->where('product_id', $product->id)],
             'variants.*.sku' => [
                 'required',
                 'string',
@@ -505,7 +506,7 @@ class ProductController extends BaseController
         }
 
         try {
-            app(\App\Services\Sourcing\ProductPricingService::class)
+            app(ProductPricingService::class)
                 ->assertDiscountPreservesProfit($product, $discountedPrice, $originalPrice);
         } catch (\UnexpectedValueException $exception) {
             throw ValidationException::withMessages([

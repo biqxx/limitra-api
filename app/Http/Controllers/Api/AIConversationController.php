@@ -49,6 +49,7 @@ class AIConversationController extends BaseController
             $request->user('api'),
             $request->integer('per_page', 20),
             $this->guestToken($request),
+            $request->integer('after_id') ?: null,
         );
 
         return $this->success([

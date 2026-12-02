@@ -15,7 +15,7 @@ class BlogController extends BaseController
     {
         $now = now();
         $query = BlogPost::query()
-            ->with('author:id,username,email')
+            ->with('author:id,username')
             ->where('status', 'published')
             ->where(function ($q) use ($now): void {
                 $q->whereNull('published_at')->orWhere('published_at', '<=', $now);
@@ -45,7 +45,7 @@ class BlogController extends BaseController
     {
         $now = now();
         $post = BlogPost::query()
-            ->with('author:id,username,email')
+            ->with('author:id,username')
             ->where('slug', $slug)
             ->where('status', 'published')
             ->where(function ($q) use ($now): void {

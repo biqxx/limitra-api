@@ -53,11 +53,19 @@ class WebAIConversationApiTest extends TestCase
             ->assertJsonPath('data.role', 'assistant')
             ->assertJsonPath('data.content', 'Here is a helpful answer.');
 
-        $this->actingAs($customer, 'api')->getJson("/api/v1/ai/conversations/{$conversationId}/messages?per_page=10")
+        $history = $this->actingAs($customer, 'api')->getJson("/api/v1/ai/conversations/{$conversationId}/messages?per_page=10")
             ->assertOk()
             ->assertJsonCount(3, 'data.items')
             ->assertJsonPath('data.items.1.content', 'Help me choose a phone.')
             ->assertJsonPath('data.items.2.content', 'Here is a helpful answer.');
+
+        $requestMessageId = $history->json('data.items.1.id');
+        $this->actingAs($customer, 'api')->getJson(
+            "/api/v1/ai/conversations/{$conversationId}/messages?after_id={$requestMessageId}&per_page=1",
+        )->assertOk()
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.role', 'assistant')
+            ->assertJsonPath('data.items.0.request_message_id', $requestMessageId);
 
         $this->actingAs($customer, 'api')->deleteJson("/api/v1/ai/conversations/{$conversationId}")
             ->assertOk()->assertJsonPath('data.status', 'closed');

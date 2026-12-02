@@ -54,6 +54,34 @@ class OrderLifecycleTest extends TestCase
         $this->getJson('/api/v1/orders/9223372036854775808')->assertNotFound();
     }
 
+    public function test_active_orders_are_filtered_before_pagination(): void
+    {
+        [$customer, $first] = $this->order(status: 'pending_payment');
+        $copyOrder = function (string $status, ?User $owner = null) use ($first): Order {
+            $order = $first->replicate(['public_id']);
+            $order->number = $first->number.'-'.$status;
+            $order->status = $status;
+            $order->user_id = $owner?->id ?? $first->user_id;
+            $order->save();
+
+            return $order;
+        };
+        $second = $copyOrder('processing');
+        $copyOrder('delivered');
+        $copyOrder('cancelled');
+        $copyOrder('confirmed', $this->user('other-pagination-owner@example.com'));
+
+        $this->actingAs($customer, 'api')->getJson('/api/v1/orders?status=active&per_page=1&page=1')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 2)
+            ->assertJsonPath('data.pagination.last_page', 2)
+            ->assertJsonPath('data.items.0.id', $second->id);
+
+        $this->getJson('/api/v1/orders?status=active&per_page=1&page=2')
+            ->assertOk()
+            ->assertJsonPath('data.items.0.id', $first->id);
+    }
+
     public function test_cancellation_releases_inventory_and_promotion_exactly_once(): void
     {
         [$user, $order, $product] = $this->order(status: 'pending_payment', paymentStatus: 'failed');

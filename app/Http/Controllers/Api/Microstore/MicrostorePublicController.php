@@ -14,24 +14,34 @@ class MicrostorePublicController extends BaseController
     public function index(Request $request): JsonResponse
     {
         $storeType = $this->resolveStoreType($request);
+        $filters = $request->validate([
+            'sort' => ['sometimes', Rule::in(['latest', 'popular', 'name'])],
+            'search' => ['nullable', 'string', 'max:100'],
+        ]);
 
         $query = Microstore::query()
             ->with('user:id,username,email')
             ->when($storeType, fn ($q) => $q->where('type', $storeType))
             ->where('status', 'active')
-            ->where('moderation_status', 'approved')
-            ->latest('id');
+            ->where('moderation_status', 'approved');
+
+        match ($filters['sort'] ?? 'latest') {
+            'popular' => $query->orderByDesc('views_count'),
+            'name' => $query->orderByRaw('LOWER(name) ASC'),
+            default => null,
+        };
+        $query->latest('id');
 
         if ($request->boolean('featured')) {
             $query->where('is_featured', true);
         }
 
         if ($request->filled('search')) {
-            $search = (string) $request->input('search');
+            $search = mb_strtolower(trim($filters['search']));
             $query->where(function ($q) use ($search): void {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('tagline', 'like', "%{$search}%")
-                    ->orWhere('bio', 'like', "%{$search}%");
+                $q->whereRaw('LOWER(name) LIKE ?', ["%{$search}%"])
+                    ->orWhereRaw('LOWER(tagline) LIKE ?', ["%{$search}%"])
+                    ->orWhereRaw('LOWER(bio) LIKE ?', ["%{$search}%"]);
             });
         }
 

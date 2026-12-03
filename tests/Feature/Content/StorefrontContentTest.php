@@ -210,6 +210,34 @@ class StorefrontContentTest extends TestCase
         $this->getJson('/api/v1/home')->assertOk()->assertJsonPath('data.featured_videos.0.id', $main);
     }
 
+    public function test_public_videos_filter_published_product_tags_before_paginating(): void
+    {
+        foreach ([
+            ['tagged-video', 'published', 'Demos', [42]],
+            ['legacy-tagged-video', 'published', 'Reviews', ['42']],
+            ['draft-tagged-video', 'draft', 'Drafts', [42]],
+            ['different-product', 'published', 'Demos', [99]],
+        ] as [$slug, $status, $category, $tags]) {
+            Video::create([
+                'title' => $slug,
+                'slug' => $slug,
+                'status' => $status,
+                'url' => 'https://example.com/video.mp4',
+                'category' => $category,
+                'tagged_product_ids' => $tags,
+            ]);
+        }
+
+        $this->getJson('/api/v1/videos?product_id=42&per_page=1&page=2')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 2)
+            ->assertJsonPath('data.items.0.slug', 'tagged-video')
+            ->assertJsonPath('data.categories', ['Demos', 'Reviews']);
+        $this->getJson('/api/v1/videos?product_id=42&category=Reviews')
+            ->assertOk()
+            ->assertJsonPath('data.items.0.slug', 'legacy-tagged-video');
+    }
+
     public function test_video_events_and_counters(): void
     {
         $video = Video::create([

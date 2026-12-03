@@ -203,6 +203,31 @@ class MicrostoreDomainTest extends TestCase
             ->assertJsonPath('data.clicks_count', 1);
     }
 
+    public function test_public_directory_searches_and_sorts_across_pages(): void
+    {
+        foreach ([
+            ['zulu-studio', 'Zulu Studio', 100],
+            ['alpha-studio', 'Alpha Studio', 10],
+            ['beta-boutique', 'Beta Boutique', 200],
+        ] as [$slug, $name, $views]) {
+            Microstore::create([
+                'user_id' => User::factory()->create()->id,
+                'slug' => $slug,
+                'name' => $name,
+                'status' => 'active',
+                'moderation_status' => 'approved',
+                'views_count' => $views,
+            ]);
+        }
+
+        $this->getJson('/api/v1/microstores?search=STUDIO&sort=name&per_page=1')
+            ->assertOk()->assertJsonPath('data.pagination.total', 2)
+            ->assertJsonPath('data.items.0.slug', 'alpha-studio');
+        $this->getJson('/api/v1/microstores?search=studio&sort=popular&per_page=1&page=2')
+            ->assertOk()->assertJsonPath('data.items.0.slug', 'alpha-studio');
+        $this->getJson('/api/v1/microstores?sort=invalid')->assertUnprocessable();
+    }
+
     public function test_admin_microstore_moderation_and_access_gate(): void
     {
         $microstore = Microstore::create([

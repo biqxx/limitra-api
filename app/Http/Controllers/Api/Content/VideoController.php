@@ -15,6 +15,10 @@ class VideoController extends BaseController
 {
     public function index(Request $request): JsonResponse
     {
+        $filters = $request->validate([
+            'product_id' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'between:1,100'],
+        ]);
         $query = Video::query()->where('status', 'published')->latest('id');
 
         if ($request->filled('category')) {
@@ -25,10 +29,18 @@ class VideoController extends BaseController
             $query->where('is_featured', true);
         }
 
-        $paginator = $query->paginate($request->integer('per_page', 12));
+        if (isset($filters['product_id'])) {
+            $id = (int) $filters['product_id'];
+            $query->where(fn ($videos) => $videos->whereJsonContains('tagged_product_ids', $id)
+                ->orWhereJsonContains('tagged_product_ids', (string) $id));
+        }
+
+        $paginator = $query->paginate($filters['per_page'] ?? 12);
 
         return $this->success([
             'items' => $paginator->items(),
+            'categories' => Video::query()->where('status', 'published')->whereNotNull('category')
+                ->select('category')->distinct()->orderBy('category')->pluck('category'),
             'pagination' => [
                 'current_page' => $paginator->currentPage(),
                 'per_page' => $paginator->perPage(),

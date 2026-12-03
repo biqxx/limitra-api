@@ -128,13 +128,14 @@ Available categories JSON:
 {$categoryJson}
 
 Return exactly one JSON object with this shape:
-{"name":string,"brand":string,"description":string,"category_id":integer|null,"subcategory_id":integer|null,"specifications":[{"name":string,"value":string}]}
+{"name":string,"brand":string,"description":string,"meta_description":string,"category_id":integer|null,"subcategory_id":integer|null,"specifications":[{"name":string,"value":string}]}
 
 Rules:
 - Use only facts supported by the supplier product. Never invent specifications, compatibility, materials, dimensions, warranties, or included items.
 - Preserve the supplier's real brand when present.
 - Write a clear, natural product name without keyword stuffing.
-- Write a polished, shopper-friendly description of 2 to 4 sentences.
+- Write a polished, shopper-friendly description of 2 to 4 sentences. Do NOT repeat the product name, model number, or generic filler openings (like "Experience...", "Introducing...", or "Upgrade your...") at the beginning—lead immediately with the product's most compelling concrete benefits, features, and specifications.
+- Write a punchy, self-contained meta_description of 90 to 135 characters for link previews (WhatsApp, social cards, and search snippets). Do NOT repeat the product name or brand (they already appear in the title above it). Front-load the top 2 to 3 enticing specs or benefits as a complete sentence or phrase that will not be cut off mid-thought.
 - Include at most 8 useful specifications and exclude shipping, seller, ranking, and administrative details.
 - Choose category_id and subcategory_id only from the supplied category JSON. A subcategory must belong to the chosen category.
 - Return JSON only, without markdown or commentary.
@@ -188,14 +189,145 @@ PROMPT;
             ->values()
             ->all();
 
+        $name = trim((string) ($parsed['name'] ?? '')) ?: trim((string) ($supplierProduct['title'] ?? ''));
+        $brand = trim((string) ($parsed['brand'] ?? '')) ?: trim((string) ($supplierProduct['brand'] ?? ''));
+        $description = trim((string) ($parsed['description'] ?? '')) ?: trim((string) ($supplierProduct['description'] ?? ''));
+        $rawMetaDescription = trim((string) ($parsed['meta_description'] ?? ''));
+
         return [
-            'name' => trim((string) ($parsed['name'] ?? '')) ?: trim((string) ($supplierProduct['title'] ?? '')),
-            'brand' => trim((string) ($parsed['brand'] ?? '')) ?: trim((string) ($supplierProduct['brand'] ?? '')),
-            'description' => trim((string) ($parsed['description'] ?? '')) ?: trim((string) ($supplierProduct['description'] ?? '')),
+            'name' => $name,
+            'brand' => $brand,
+            'description' => $description,
+            'meta_description' => $this->buildMetaDescription($rawMetaDescription, $description, $name, 145),
             'category_id' => $categoryId,
             'subcategory_id' => $subcategoryId,
             'specifications' => $specifications,
         ];
+    }
+
+    /**
+     * Build SEO metadata with a concise, title-free preview description.
+     *
+     * @param  array<string, mixed>  $enhanced
+     * @return array{title: string, description: string, keywords: array<int, string>}
+     */
+    public function buildSeoMeta(array $enhanced, ?string $source = null): array
+    {
+        $name = trim((string) ($enhanced['name'] ?? ''));
+        $brand = trim((string) ($enhanced['brand'] ?? ''));
+        $metaDescription = isset($enhanced['meta_description']) ? (string) $enhanced['meta_description'] : null;
+        $description = isset($enhanced['description']) ? (string) $enhanced['description'] : null;
+
+        return [
+            'title' => mb_substr($name.($brand !== '' ? ' — '.$brand : ''), 0, 70),
+            'description' => $this->buildMetaDescription(
+                $metaDescription,
+                $description,
+                $name !== '' ? $name : null,
+                145
+            ),
+            'keywords' => array_values(array_filter([
+                $name,
+                $brand,
+                $source ? trim($source) : '',
+                'Limitra',
+            ])),
+        ];
+    }
+
+    /**
+     * Resolve a concise preview description, preferring meta_description and falling back cleanly.
+     */
+    public function buildMetaDescription(
+        ?string $metaDescription,
+        ?string $description,
+        ?string $productName = null,
+        int $maxLength = 145,
+    ): string {
+        $normalizedMeta = $this->normalizePreviewText($metaDescription);
+        if ($normalizedMeta !== '') {
+            $cleaned = $this->stripLeadingTitle($normalizedMeta, $productName);
+
+            return $this->truncateAtWordBoundary($cleaned, $maxLength);
+        }
+
+        $normalizedDesc = $this->normalizePreviewText($description);
+        if ($normalizedDesc === '') {
+            return '';
+        }
+
+        $cleaned = $this->stripLeadingTitle($normalizedDesc, $productName);
+
+        return $this->truncateAtWordBoundary($cleaned, $maxLength);
+    }
+
+    /**
+     * Truncate text at a sentence or word boundary without breaking decimals or words.
+     */
+    public function truncateAtWordBoundary(string $text, int $maxLength = 145): string
+    {
+        $clean = $this->normalizePreviewText($text);
+        if ($clean === '' || mb_strlen($clean) <= $maxLength) {
+            return $clean;
+        }
+
+        $minSentenceLength = (int) floor($maxLength * 0.55);
+        $bestSentenceEnd = null;
+        if (preg_match_all('/[.!?](?=\s|$)/u', $clean, $matches, PREG_OFFSET_CAPTURE)) {
+            foreach ($matches[0] as $match) {
+                $charEnd = mb_strlen(substr($clean, 0, $match[1] + 1));
+                if ($charEnd <= $maxLength && $charEnd >= $minSentenceLength) {
+                    $bestSentenceEnd = $charEnd;
+                }
+            }
+        }
+
+        if ($bestSentenceEnd !== null) {
+            return trim(mb_substr($clean, 0, $bestSentenceEnd));
+        }
+
+        $limit = max(1, $maxLength - 1);
+        $slice = mb_substr($clean, 0, $limit);
+        $nextChar = mb_substr($clean, $limit, 1);
+
+        if ($nextChar !== '' && ! preg_match('/^[\s,.;:!?\)\]]$/u', $nextChar)) {
+            $lastSpace = mb_strrpos($slice, ' ');
+            if ($lastSpace !== false && $lastSpace > 0) {
+                $slice = mb_substr($slice, 0, $lastSpace);
+            }
+        }
+
+        $slice = preg_replace('/[\s,;:\-\x{2013}\x{2014}\/|(\x{2026}]+$/u', '', $slice) ?? $slice;
+        if ($slice === '') {
+            return '';
+        }
+
+        return preg_match('/[.!?]$/u', $slice) ? $slice : $slice.'…';
+    }
+
+    private function normalizePreviewText(?string $text): string
+    {
+        return preg_replace('/\s+/u', ' ', trim(strip_tags((string) $text))) ?? '';
+    }
+
+    private function stripLeadingTitle(string $text, ?string $productName): string
+    {
+        $title = $this->normalizePreviewText($productName);
+        if (mb_strlen($title) < 4) {
+            return $text;
+        }
+
+        $pattern = '/^'.preg_quote($title, '/').'(?:[:\-–—|.,]\s+|\s+(?=(?:featuring|with|delivers|offers|provides|combines|brings|includes|boasts)\b))/iu';
+        if (! preg_match($pattern, $text, $match)) {
+            return $text;
+        }
+
+        $remainder = ltrim(mb_substr($text, mb_strlen($match[0])));
+        if (mb_strlen($remainder) < 20) {
+            return $text;
+        }
+
+        return mb_strtoupper(mb_substr($remainder, 0, 1)).mb_substr($remainder, 1);
     }
 
     /**

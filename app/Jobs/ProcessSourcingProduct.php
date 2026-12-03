@@ -82,6 +82,7 @@ class ProcessSourcingProduct implements ShouldQueue
                 'name' => $enhanced['name'],
                 'brand' => $enhanced['brand'] ?: null,
                 'description' => $enhanced['description'] ?: null,
+                'seo_meta' => $enhancer->buildSeoMeta($enhanced, $job->supplier),
                 'specifications' => $enhanced['specifications'] ?? [],
             ];
             $source = $importer->importResolved(

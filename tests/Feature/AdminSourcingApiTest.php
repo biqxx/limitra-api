@@ -456,4 +456,95 @@ class AdminSourcingApiTest extends TestCase
             'status' => 'draft',
         ]);
     }
+
+    public function test_extension_review_uses_ai_meta_description_for_seo_meta(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = Category::create(['name' => 'Audio', 'slug' => 'audio', 'active' => true]);
+
+        Http::fake([
+            'https://openrouter.test/api/v1/chat/completions' => Http::response([
+                'choices' => [[
+                    'message' => ['content' => json_encode([
+                        'name' => 'JBL Tune 520BT Wireless On-Ear Headphones - Black',
+                        'brand' => 'JBL',
+                        'description' => 'Enjoy up to 57 hours of wireless playback, Bluetooth 5.3 connectivity, and signature Pure Bass sound in a lightweight foldable frame.',
+                        'meta_description' => 'Up to 57 hours of battery life, Bluetooth 5.3, and JBL Pure Bass sound in a lightweight foldable design.',
+                        'category_id' => $category->id,
+                        'subcategory_id' => null,
+                        'specifications' => [
+                            ['name' => 'Battery Life', 'value' => 'Up to 57 hours'],
+                        ],
+                    ])],
+                ]],
+            ]),
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+        ]);
+
+        $this->actingAs($admin, 'api')
+            ->postJson('/api/v1/admin/sourcing/extension-review', [
+                'source' => 'amazon',
+                'external_product_id' => 'B0JBL520BT',
+                'title' => 'JBL Tune 520BT Wireless On-Ear Headphones - Black',
+                'brand' => 'JBL',
+                'description' => 'JBL Tune 520BT Wireless On-Ear Headphones with Bluetooth 5.3.',
+                'price' => 49.95,
+                'currency' => 'USD',
+            ])
+            ->assertOk()
+            ->assertJsonPath(
+                'data.enhanced.meta_description',
+                'Up to 57 hours of battery life, Bluetooth 5.3, and JBL Pure Bass sound in a lightweight foldable design.'
+            )
+            ->assertJsonPath(
+                'data.seo_meta.description',
+                'Up to 57 hours of battery life, Bluetooth 5.3, and JBL Pure Bass sound in a lightweight foldable design.'
+            );
+
+        Http::assertSent(function ($request) {
+            if ($request->url() !== 'https://openrouter.test/api/v1/chat/completions') {
+                return false;
+            }
+            $prompt = (string) ($request['messages'][1]['content'] ?? '');
+
+            return str_contains($prompt, '"meta_description":string')
+                && str_contains($prompt, 'Do NOT repeat the product name');
+        });
+    }
+
+    public function test_extension_review_fallback_strips_leading_title_and_truncates_on_word_boundary(): void
+    {
+        $admin = User::factory()->admin()->create();
+        Category::create(['name' => 'Audio', 'slug' => 'audio', 'active' => true]);
+
+        Http::fake([
+            'https://openrouter.test/api/v1/chat/completions' => Http::response([], 503),
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+        ]);
+
+        $response = $this->actingAs($admin, 'api')
+            ->postJson('/api/v1/admin/sourcing/extension-review', [
+                'source' => 'amazon',
+                'external_product_id' => 'B0JBLFALLBACK',
+                'title' => 'JBL Tune 520BT Wireless On-Ear Headphones - Black',
+                'brand' => 'JBL',
+                'description' => 'JBL Tune 520BT Wireless On-Ear Headphones - Black: featuring Bluetooth 5.3 technology. Enjoy up to 57 hours of Pure Bass audio playback and fast USB-C charging anywhere you go.',
+                'price' => 49.95,
+                'currency' => 'USD',
+            ])
+            ->assertOk();
+
+        $seoDescription = (string) $response->json('data.seo_meta.description');
+
+        $this->assertLessThanOrEqual(145, mb_strlen($seoDescription));
+        $this->assertStringStartsNotWith('JBL Tune 520BT', $seoDescription);
+        $this->assertStringContainsString('Bluetooth 5.3', $seoDescription);
+        $this->assertStringNotContainsString('57 hour', str_replace('57 hours', '', $seoDescription));
+    }
 }

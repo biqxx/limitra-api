@@ -65,6 +65,7 @@ class ExtensionSourcingController extends BaseController
             'name' => $supplierProduct['title'],
             'brand' => $supplierProduct['brand'] ?? '',
             'description' => $supplierProduct['description'] ?? '',
+            'meta_description' => '',
             'category_id' => null,
             'subcategory_id' => null,
             'specifications' => $this->normalizeSpecs($data['specifications'] ?? []),
@@ -148,16 +149,7 @@ class ExtensionSourcingController extends BaseController
             $pricingWarning = 'Supplier price is missing; enter or verify a valid price before publishing.';
         }
 
-        $seoMeta = [
-            'title' => mb_substr($enhanced['name'].($enhanced['brand'] ? ' — '.$enhanced['brand'] : ''), 0, 70),
-            'description' => mb_substr(preg_replace('/\s+/', ' ', strip_tags((string) $enhanced['description'])), 0, 158),
-            'keywords' => array_values(array_filter([
-                $enhanced['name'],
-                $enhanced['brand'],
-                $data['source'],
-                'Limitra',
-            ])),
-        ];
+        $seoMeta = $enhancer->buildSeoMeta($enhanced, $data['source']);
 
         return $this->success([
             'enhanced' => $enhanced,

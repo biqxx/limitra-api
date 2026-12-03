@@ -11,6 +11,7 @@
         "doctrine/annotations": "^2.0",
         "laravel/framework": "^13.0",
         "laravel/horizon": "^5.48",
+        "laravel/reverb": "^1.14",
         "laravel/tinker": "^3.0",
         "php-open-source-saver/jwt-auth": "^2.6"
     },

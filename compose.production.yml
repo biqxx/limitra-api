@@ -47,6 +47,19 @@ services:
       retries: 5
       start_period: 30s
 
+  reverb:
+    <<: *runtime
+    profiles:
+      - realtime
+    restart: unless-stopped
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]
+    expose:
+      - "8080"
+    networks:
+      platform_edge:
+        aliases:
+          - limitra-reverb
+
   worker:
     <<: *runtime
     profiles:

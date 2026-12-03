@@ -8,11 +8,60 @@ use App\Models\Microstore\MicrostoreConversation;
 use App\Models\Microstore\MicrostoreMessage;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\DB;
 use OpenApi\Attributes as OA;
+use Throwable;
 
 class MicrostoreChatController extends BaseController
 {
+    public function socket(): JsonResponse
+    {
+        $key = config('broadcasting.connections.reverb.key');
+        $url = config('broadcasting.connections.reverb.public_url');
+
+        return $this->success($key && $url ? ['key' => $key, 'url' => $url] : null);
+    }
+
+    public function authorizeSocket(Request $request): JsonResponse
+    {
+        $input = $request->validate([
+            'socket_id' => ['required', 'regex:/^\d+\.\d+$/', 'max:64'],
+            'channel_name' => ['required', 'string', 'max:100'],
+        ]);
+        $user = $request->user('api');
+        $channel = $input['channel_name'];
+
+        $allowed = $channel === 'private-store-inbox.'.$user->id;
+        if (preg_match('/^private-store-chat\.([1-9]\d{0,17})$/D', $channel, $matches)) {
+            $allowed = MicrostoreConversation::query()
+                ->whereKey($matches[1])
+                ->where(fn ($query) => $query->where('customer_id', $user->id)
+                    ->orWhereHas('microstore', fn ($store) => $store->where('user_id', $user->id)))
+                ->exists();
+        }
+
+        abort_unless($allowed && config('broadcasting.connections.reverb.key'), 403);
+
+        return $this->success(Broadcast::connection('reverb')->validAuthenticationResponse($request, true));
+    }
+
+    private function notifyConversation(MicrostoreMessage $message, int $ownerId): void
+    {
+        if (! config('broadcasting.connections.reverb.key') || ! config('broadcasting.connections.reverb.public_url')) {
+            return;
+        }
+
+        try {
+            Broadcast::connection('reverb')->broadcast([
+                'private-store-chat.'.$message->conversation_id,
+                'private-store-inbox.'.$ownerId,
+            ], 'store.message', []);
+        } catch (Throwable $error) {
+            report($error);
+        }
+    }
+
     /**
      * Customer: get or initialize chat thread with a store owner.
      */
@@ -95,6 +144,8 @@ class MicrostoreChatController extends BaseController
 
             return $msg->load(['sender:id,username', 'sender.profile:id,user_id,first_name,last_name']);
         });
+
+        $this->notifyConversation($message, $microstore->user_id);
 
         return $this->success($message, 'Message sent to store owner.', 201);
     }
@@ -206,6 +257,8 @@ class MicrostoreChatController extends BaseController
 
             return $msg->load(['sender:id,username', 'sender.profile:id,user_id,first_name,last_name']);
         });
+
+        $this->notifyConversation($message, $user->id);
 
         return $this->success($message, 'Reply sent.', 201);
     }

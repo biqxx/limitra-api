@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Microstore;
 
 use App\Http\Controllers\Api\BaseController;
+use App\Http\Resources\ProductResource;
 use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreEvent;
 use Illuminate\Http\JsonResponse;
@@ -70,7 +71,7 @@ class MicrostorePublicController extends BaseController
                 'user:id,username,email',
                 'curatedProducts' => fn ($query) => $query
                     ->whereHas('product', fn ($productQuery) => $productQuery->where('status', 'active'))
-                    ->with('product'),
+                    ->with(['product' => fn ($product) => $product->with(['productImages', 'category'])->withCount('variants')]),
             ])
             ->when($storeType, fn ($q) => $q->where('type', $storeType))
             ->where('slug', $slug)
@@ -88,7 +89,20 @@ class MicrostorePublicController extends BaseController
             'created_at' => now(),
         ]);
 
-        return $this->success($microstore);
+        $payload = $microstore->withoutRelations()->toArray();
+        $payload['user'] = $microstore->user;
+        $payload['curated_products'] = $microstore->curatedProducts
+            ->filter(fn ($item) => $item->product !== null)
+            ->map(function ($item) use ($request): array {
+                $product = (new ProductResource($item->product))->resolve($request);
+                if ($item->product->productImages->isEmpty()) {
+                    $product['images'] = $item->product->images ?? [];
+                }
+
+                return [...$item->withoutRelations()->toArray(), 'product' => $product];
+            })->values();
+
+        return $this->success($payload);
     }
 
     public function products(string $slug, Request $request): JsonResponse

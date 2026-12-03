@@ -90,9 +90,12 @@ class MicrostoreDomainTest extends TestCase
         // Creator updates branding
         $updateRes = $this->actingAs($this->creator, 'api')
             ->patchJson('/api/v1/my-microstore', [
+                'name' => 'Alex Fashion Studio',
                 'tagline' => 'Updated curated tagline',
             ]);
         $updateRes->assertOk()
+            ->assertJsonPath('data.name', 'Alex Fashion Studio')
+            ->assertJsonPath('data.slug', 'alex-boutique')
             ->assertJsonPath('data.tagline', 'Updated curated tagline');
 
         // Creator adds product
@@ -119,7 +122,7 @@ class MicrostoreDomainTest extends TestCase
             ->getJson('/api/v1/my-microstore');
 
         $viewMyStoreRes->assertOk()
-            ->assertJsonPath('data.name', 'Alex Fashion Boutique')
+            ->assertJsonPath('data.name', 'Alex Fashion Studio')
             ->assertJsonCount(2, 'data.curated_products');
 
         // Creator updates product
@@ -231,6 +234,28 @@ class MicrostoreDomainTest extends TestCase
             ->assertCreated()->assertJsonPath('data.sender.profile.first_name', 'Sam');
         $this->actingAs($buyer, 'api')->getJson($chat)
             ->assertOk()->assertJsonPath('data.conversation.messages.1.body', 'Yes, it is.');
+
+        config([
+            'broadcasting.connections.reverb.key' => 'test-key',
+            'broadcasting.connections.reverb.secret' => 'test-secret',
+            'broadcasting.connections.reverb.app_id' => 'test-app',
+        ]);
+
+        $socketId = '123.456';
+        $thread = 'private-store-chat.'.$conversationId;
+        $socketAuth = '/api/v1/store-chat/socket/auth';
+        $threadRequest = ['socket_id' => $socketId, 'channel_name' => $thread];
+        $threadSignature = 'test-key:'.hash_hmac('sha256', "$socketId:$thread", 'test-secret');
+
+        $this->postJson($socketAuth, $threadRequest)
+            ->assertOk()->assertJsonPath('data.auth', $threadSignature);
+        $this->actingAs($this->creator, 'api')->postJson($socketAuth, $threadRequest)
+            ->assertOk()->assertJsonPath('data.auth', $threadSignature);
+        $this->actingAs($this->admin, 'api')->postJson($socketAuth, $threadRequest)->assertForbidden();
+
+        $inboxRequest = ['socket_id' => $socketId, 'channel_name' => 'private-store-inbox.'.$this->creator->id];
+        $this->actingAs($this->creator, 'api')->postJson($socketAuth, $inboxRequest)->assertOk();
+        $this->actingAs($buyer, 'api')->postJson($socketAuth, $inboxRequest)->assertForbidden();
     }
 
     public function test_public_directory_searches_and_sorts_across_pages(): void
@@ -343,13 +368,15 @@ class MicrostoreDomainTest extends TestCase
             ->postJson('/api/v1/my-microstore/products', ['product_id' => $this->product2->id])
             ->assertCreated();
 
+        $this->product1->update(['images' => ['https://example.test/jacket.jpg']]);
         $this->product2->update(['status' => 'draft']);
 
         // Public show and products only return active product1
         $this->getJson('/api/v1/microstores/celebrity-pending-store')
             ->assertOk()
             ->assertJsonCount(1, 'data.curated_products')
-            ->assertJsonPath('data.curated_products.0.product_id', $this->product1->id);
+            ->assertJsonPath('data.curated_products.0.product_id', $this->product1->id)
+            ->assertJsonPath('data.curated_products.0.product.images.0', 'https://example.test/jacket.jpg');
 
         $this->getJson('/api/v1/microstores/celebrity-pending-store/products')
             ->assertOk()

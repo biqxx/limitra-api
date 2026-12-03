@@ -15,13 +15,14 @@ use App\Models\Product\Product;
 use App\Models\Settings\BusinessSetting;
 use App\Models\User;
 use App\Services\Cart\CartService;
-use App\Services\Commerce\DeliveryService;
+use App\Services\Logistics\RedStarService;
 use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Order\InventoryReservationService;
 use App\Services\Payment\WalletLedgerService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class OrderCreationTest extends TestCase
@@ -31,6 +32,8 @@ class OrderCreationTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        $this->mock(RedStarService::class)->shouldReceive('calculateDeliveryFee')->andReturn(['fee' => 2500]);
         config(['jwt.secret' => 'test-secret-with-at-least-thirty-two-characters']);
         Cache::flush();
         $this->withoutMiddleware(TrackAnalytics::class);
@@ -87,12 +90,9 @@ class OrderCreationTest extends TestCase
             ->assertJsonPath('data.items.0.unit_price', '100000.00');
     }
 
-    public function test_curated_store_source_puts_checkout_order_in_the_owner_dashboard(): void
+    #[DataProvider('microstoreSources')]
+    public function test_curated_store_source_puts_checkout_order_in_the_owner_dashboard(bool $guestClick): void
     {
-        $this->mock(DeliveryService::class)->shouldReceive('options')->andReturn([
-            ['code' => 'standard', 'fee' => '2500.00'],
-        ]);
-
         [$buyer, $cart, $product, $address] = $this->checkoutContext();
         $owner = $this->user('creator@example.com');
         $store = Microstore::create([
@@ -108,12 +108,22 @@ class OrderCreationTest extends TestCase
         $store->products()->attach($product->id);
         $this->assertNull($service->resolveForOrder($owner->id, ['microstore_slug' => $store->slug], [$product->id]));
 
+        $source = ['microstore_slug' => $store->slug];
+        if ($guestClick) {
+            $sessionId = (string) Str::uuid();
+            $this->postJson('/api/v1/microstores/curated-store/clicks', [
+                'product_id' => $product->id,
+                'session_id' => $sessionId,
+            ])->assertOk();
+            $source = ['microstore_session_id' => $sessionId];
+        }
+
         $quoteId = $this->quote($buyer, $cart, $address, 'card');
         $orderId = $this->actingAs($buyer, 'api')->postJson('/api/v1/orders', [
             'quote_id' => $quoteId,
             'payment_method' => 'card',
             'contact_email' => $buyer->email,
-            'microstore_slug' => $store->slug,
+            ...$source,
         ], ['Idempotency-Key' => 'store-order-checkout'])
             ->assertCreated()
             ->assertJsonPath('data.microstore_id', $store->id)
@@ -125,6 +135,14 @@ class OrderCreationTest extends TestCase
             ->assertJsonPath('data.items.0.product_id', $product->id);
     }
 
+    public static function microstoreSources(): array
+    {
+        return [
+            'explicit storefront' => [false],
+            'guest click before login' => [true],
+        ];
+    }
+
     public function test_cash_on_delivery_is_rejected_at_checkout_and_order_creation(): void
     {
         [$user, $cart, , $address] = $this->checkoutContext();
@@ -132,17 +150,13 @@ class OrderCreationTest extends TestCase
         $this->actingAs($user, 'api')->postJson('/api/v1/checkout/quote', [
             'cart_id' => $cart->id,
             'address_id' => $address->id,
-            'delivery_method' => 'standard',
+            'delivery_method' => 'redstar',
             'payment_method' => 'cash_on_delivery',
         ])->assertUnprocessable()->assertJsonValidationErrors('payment_method');
     }
 
     public function test_same_idempotency_key_replays_once_and_rejects_conflicting_payloads(): void
     {
-        $this->mock(DeliveryService::class)->shouldReceive('options')->andReturn([
-            ['code' => 'standard', 'fee' => '2500.00'],
-        ]);
-
         [$user, $cart, $product, $address] = $this->checkoutContext();
         $quoteId = $this->quote($user, $cart, $address, 'card');
         $payload = [
@@ -361,8 +375,8 @@ class OrderCreationTest extends TestCase
             ['country' => 'NG', 'states' => ['Lagos'], 'priority' => 10],
         );
         $method = DeliveryMethod::firstOrCreate(
-            ['code' => 'standard'],
-            ['name' => 'Standard', 'type' => 'standard'],
+            ['code' => 'redstar'],
+            ['name' => 'RedStar', 'type' => 'standard'],
         );
         $zone->methods()->syncWithoutDetaching([$method->id => [
             'fee' => 2500,
@@ -384,7 +398,7 @@ class OrderCreationTest extends TestCase
         return $this->actingAs($user, 'api')->postJson('/api/v1/checkout/quote', [
             'cart_id' => $cart->id,
             'address_id' => $address->id,
-            'delivery_method' => 'standard',
+            'delivery_method' => 'redstar',
             'payment_method' => $paymentMethod,
             'use_wallet_credit' => $useWalletCredit,
         ])->assertCreated()->json('data.quote_id');
@@ -412,6 +426,8 @@ class OrderCreationTest extends TestCase
             'line1' => '14 Admiralty Way',
             'city' => 'Ikeja',
             'state' => 'Lagos',
+            'redstar_city_code' => 'LOS',
+            'redstar_town_id' => 1,
             'country' => 'NG',
             'is_default' => true,
         ]);

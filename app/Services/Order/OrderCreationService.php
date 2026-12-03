@@ -114,6 +114,7 @@ class OrderCreationService
                     $userId,
                     $data,
                     $quote->items->pluck('product_id')->all(),
+                    $data['microstore_session_id'] ?? null,
                 );
                 $order = Order::create([
                     'user_id' => $userId,

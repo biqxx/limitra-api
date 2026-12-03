@@ -88,6 +88,7 @@ class OrderController extends BaseController
             'notes' => ['nullable', 'string', 'max:2000'],
             'microstore_id' => ['nullable', 'integer', 'exists:microstores,id'],
             'microstore_slug' => ['nullable', 'string', 'max:100'],
+            'microstore_session_id' => ['nullable', 'uuid'],
         ]);
         $idempotencyKey = $request->header('Idempotency-Key');
         Validator::make(['idempotency_key' => $idempotencyKey], [

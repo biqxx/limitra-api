@@ -7,6 +7,11 @@ use App\Http\Controllers\Api\Microstore\MicrostorePublicController;
 use Illuminate\Support\Facades\Route;
 
 // ── Public Microstores ──────────────────────────────────────────────────────
+Route::middleware(['auth:api', 'active.session'])->prefix('store-chat')->group(function (): void {
+    Route::get('socket', [MicrostoreChatController::class, 'socket']);
+    Route::post('socket/auth', [MicrostoreChatController::class, 'authorizeSocket']);
+});
+
 Route::prefix('microstores')
     ->name('microstores.')
     ->group(function (): void {

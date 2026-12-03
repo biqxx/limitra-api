@@ -203,6 +203,36 @@ class MicrostoreDomainTest extends TestCase
             ->assertJsonPath('data.clicks_count', 1);
     }
 
+    public function test_store_chat_replies_include_sender_profiles(): void
+    {
+        $buyer = User::factory()->create();
+        $buyer->profile()->create(['first_name' => 'Ada', 'last_name' => 'Buyer']);
+        $this->creator->profile()->create(['first_name' => 'Sam', 'last_name' => 'Seller']);
+        Microstore::create([
+            'user_id' => $this->creator->id,
+            'type' => 'microstore',
+            'slug' => 'chat-store',
+            'name' => 'Chat store',
+            'status' => 'active',
+            'moderation_status' => 'approved',
+        ]);
+        $chat = '/api/v1/microstores/chat-store/chat';
+        $inbox = '/api/v1/my-microstore/chats';
+
+        $this->actingAs($buyer, 'api')->postJson("$chat/messages", ['body' => 'Is this available?'])
+            ->assertCreated()->assertJsonPath('data.sender.profile.first_name', 'Ada');
+        $conversationId = $this->actingAs($this->creator, 'api')->getJson($inbox)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer.profile.last_name', 'Buyer')
+            ->assertJsonPath('data.items.0.owner_unread_count', 1)
+            ->json('data.items.0.id');
+        $this->getJson("$inbox/$conversationId")->assertOk()->assertJsonPath('data.messages.0.body', 'Is this available?');
+        $this->postJson("$inbox/$conversationId/messages", ['body' => 'Yes, it is.'])
+            ->assertCreated()->assertJsonPath('data.sender.profile.first_name', 'Sam');
+        $this->actingAs($buyer, 'api')->getJson($chat)
+            ->assertOk()->assertJsonPath('data.conversation.messages.1.body', 'Yes, it is.');
+    }
+
     public function test_public_directory_searches_and_sorts_across_pages(): void
     {
         foreach ([

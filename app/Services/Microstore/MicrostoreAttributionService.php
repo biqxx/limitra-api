@@ -30,33 +30,35 @@ class MicrostoreAttributionService
         iterable $productIds = [],
         ?string $sessionId = null,
     ): ?Microstore {
+        $normalizedProductIds = collect($productIds)->map(fn ($id): int => (int) $id)->filter()->unique()->values()->all();
+        if ($normalizedProductIds === []) {
+            return null;
+        }
+
+        $eligible = Microstore::query()
+            ->where('status', 'active')
+            ->where('moderation_status', 'approved')
+            ->where('user_id', '!=', $userId)
+            ->whereHas('curatedProducts', fn ($products) => $products->whereIn('product_id', $normalizedProductIds));
+
         if (! empty($data['microstore_id'])) {
-            $microstore = Microstore::query()
+            $microstore = (clone $eligible)
                 ->whereKey((int) $data['microstore_id'])
-                ->where('status', 'active')
-                ->where('moderation_status', 'approved')
                 ->first();
 
-            if ($microstore && (int) $microstore->user_id !== $userId) {
+            if ($microstore) {
                 return $microstore;
             }
         }
 
         if (! empty($data['microstore_slug'])) {
-            $microstore = Microstore::query()
+            $microstore = (clone $eligible)
                 ->where('slug', (string) $data['microstore_slug'])
-                ->where('status', 'active')
-                ->where('moderation_status', 'approved')
                 ->first();
 
-            if ($microstore && (int) $microstore->user_id !== $userId) {
+            if ($microstore) {
                 return $microstore;
             }
-        }
-
-        $normalizedProductIds = collect($productIds)->map(fn ($id): int => (int) $id)->filter()->unique()->values()->all();
-        if ($normalizedProductIds === []) {
-            return null;
         }
 
         $windowDays = (int) $this->settings->value('microstores.attribution_window_days', 30);
@@ -70,13 +72,18 @@ class MicrostoreAttributionService
             ->where(function ($query) use ($userId, $sessionId): void {
                 $query->where('user_id', $userId);
                 if ($sessionId) {
-                    $query->orWhere('session_id', $sessionId);
+                    $query->orWhere(fn ($guest) => $guest->whereNull('user_id')->where('session_id', $sessionId));
                 }
             })
             ->whereHas('microstore', function ($query) use ($userId): void {
                 $query->where('status', 'active')
                     ->where('moderation_status', 'approved')
                     ->where('user_id', '!=', $userId);
+            })
+            ->whereExists(function ($query): void {
+                $query->selectRaw('1')->from('microstore_products')
+                    ->whereColumn('microstore_products.microstore_id', 'microstore_events.microstore_id')
+                    ->whereColumn('microstore_products.product_id', 'microstore_events.product_id');
             })
             ->latest('id')
             ->first();
@@ -257,4 +264,3 @@ class MicrostoreAttributionService
         });
     }
 }
-

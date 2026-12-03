@@ -8,6 +8,7 @@ use App\Models\Cart\Cart;
 use App\Models\Commerce\CheckoutQuote;
 use App\Models\Commerce\DeliveryMethod;
 use App\Models\Commerce\DeliveryZone;
+use App\Models\Microstore\Microstore;
 use App\Models\Order\Order;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
@@ -15,6 +16,7 @@ use App\Models\Settings\BusinessSetting;
 use App\Models\User;
 use App\Services\Cart\CartService;
 use App\Services\Commerce\DeliveryService;
+use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Order\InventoryReservationService;
 use App\Services\Payment\WalletLedgerService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -83,6 +85,44 @@ class OrderCreationTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.items.0.name', 'Apex Phone')
             ->assertJsonPath('data.items.0.unit_price', '100000.00');
+    }
+
+    public function test_curated_store_source_puts_checkout_order_in_the_owner_dashboard(): void
+    {
+        $this->mock(DeliveryService::class)->shouldReceive('options')->andReturn([
+            ['code' => 'standard', 'fee' => '2500.00'],
+        ]);
+
+        [$buyer, $cart, $product, $address] = $this->checkoutContext();
+        $owner = $this->user('creator@example.com');
+        $store = Microstore::create([
+            'user_id' => $owner->id,
+            'type' => 'microstore',
+            'slug' => 'curated-store',
+            'name' => 'Curated store',
+            'status' => 'active',
+            'moderation_status' => 'approved',
+        ]);
+        $service = app(MicrostoreAttributionService::class);
+        $this->assertNull($service->resolveForOrder($buyer->id, ['microstore_slug' => $store->slug], [$product->id]));
+        $store->products()->attach($product->id);
+        $this->assertNull($service->resolveForOrder($owner->id, ['microstore_slug' => $store->slug], [$product->id]));
+
+        $quoteId = $this->quote($buyer, $cart, $address, 'card');
+        $orderId = $this->actingAs($buyer, 'api')->postJson('/api/v1/orders', [
+            'quote_id' => $quoteId,
+            'payment_method' => 'card',
+            'contact_email' => $buyer->email,
+            'microstore_slug' => $store->slug,
+        ], ['Idempotency-Key' => 'store-order-checkout'])
+            ->assertCreated()
+            ->assertJsonPath('data.microstore_id', $store->id)
+            ->json('data.id');
+
+        $this->actingAs($owner, 'api')->getJson('/api/v1/my-microstore/orders')
+            ->assertOk()
+            ->assertJsonPath('data.items.0.order_id', $orderId)
+            ->assertJsonPath('data.items.0.product_id', $product->id);
     }
 
     public function test_cash_on_delivery_is_rejected_at_checkout_and_order_creation(): void

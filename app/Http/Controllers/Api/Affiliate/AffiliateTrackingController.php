@@ -32,7 +32,11 @@ class AffiliateTrackingController extends BaseController
             return $response;
         }
 
-        $redirect = redirect($result['destination']);
+        $destination = $result['destination'];
+        if (str_starts_with($destination, '/')) {
+            $destination = rtrim((string) config('app.frontend_url'), '/').$destination;
+        }
+        $redirect = redirect()->away($destination);
         if ($result['cookie']) {
             $redirect->withCookie($result['cookie']);
         }

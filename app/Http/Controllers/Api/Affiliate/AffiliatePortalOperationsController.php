@@ -75,7 +75,7 @@ class AffiliatePortalOperationsController extends BaseController
             'is_active' => true,
         ]);
 
-        $baseUrl = config('app.url', 'https://limitra.test');
+        $baseUrl = rtrim((string) config('app.frontend_url'), '/');
         $trackedUrl = "{$baseUrl}/l/{$slug}";
 
         return $this->success([

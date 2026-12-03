@@ -443,8 +443,7 @@ class AffiliateFinancialIntegrityAndAttributionTest extends TestCase
         $resMalicious = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'])
             ->get('/l/malicious-phishing-link');
 
-        // Redirects safely to '/' instead of untrusted host!
-        $resMalicious->assertRedirect('/');
+        $resMalicious->assertRedirect(rtrim((string) config('app.frontend_url'), '/').'/');
 
         // Bot test: bot user agents do not set cookie
         $resBot = $this->withHeaders(['User-Agent' => 'Googlebot/2.1 (+http://www.google.com/bot.html)'])

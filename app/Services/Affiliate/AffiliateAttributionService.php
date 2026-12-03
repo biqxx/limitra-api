@@ -375,7 +375,7 @@ class AffiliateAttributionService
         }
 
         if ($link->product_id && $link->product) {
-            return '/products/'.($link->product->slug ?? $link->product_id);
+            return '/product/'.rawurlencode((string) ($link->product->slug ?? $link->product_id));
         }
 
         return '/';
@@ -383,13 +383,16 @@ class AffiliateAttributionService
 
     private function sanitizeDestinationUrl(string $url): string
     {
-        // Relative paths are always safe internal redirects
+        if (str_starts_with($url, '//') || str_contains($url, '\\') || preg_match('/[\x00-\x1f\x7f]/', $url)) {
+            return '/';
+        }
+
         if (str_starts_with($url, '/')) {
             return $url;
         }
 
         $parts = parse_url($url);
-        if (! isset($parts['host'])) {
+        if (! isset($parts['host']) || ! in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)) {
             return '/';
         }
 
@@ -416,6 +419,10 @@ class AffiliateAttributionService
         $appHost = parse_url((string) config('app.url'), PHP_URL_HOST);
         if ($appHost) {
             $domains[] = strtolower($appHost);
+        }
+        $frontendHost = parse_url((string) config('app.frontend_url'), PHP_URL_HOST);
+        if ($frontendHost) {
+            $domains[] = strtolower($frontendHost);
         }
 
         return array_values(array_unique(array_filter(array_map('strtolower', $domains))));

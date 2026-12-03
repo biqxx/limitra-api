@@ -87,7 +87,7 @@ class OrderController extends BaseController
             'contact_email' => ['required', 'email:rfc', 'max:255'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'microstore_id' => ['nullable', 'integer', 'exists:microstores,id'],
-            'microstore_slug' => ['nullable', 'string', 'max:100', 'exists:microstores,slug'],
+            'microstore_slug' => ['nullable', 'string', 'max:100'],
         ]);
         $idempotencyKey = $request->header('Idempotency-Key');
         Validator::make(['idempotency_key' => $idempotencyKey], [

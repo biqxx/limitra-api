@@ -8,6 +8,7 @@ use App\Models\Affiliate\AffiliatePayoutMethod;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
 use App\Models\User;
+use App\Services\Affiliate\AffiliateAttributionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -62,6 +63,7 @@ class AffiliatePortalOperationsTest extends TestCase
 
     public function test_affiliate_can_manage_custom_referral_links(): void
     {
+        config(['app.url' => 'https://api.limitra.com.ng', 'app.frontend_url' => 'https://limitra.com.ng']);
         $user = User::factory()->create(['role' => 'affiliate']);
         $affiliate = Affiliate::create([
             'user_id' => $user->id,
@@ -91,6 +93,13 @@ class AffiliatePortalOperationsTest extends TestCase
         $createRes->assertCreated()
             ->assertJsonPath('success', true)
             ->assertJsonPath('data.link.campaign', 'black-friday');
+        $slug = $createRes->json('data.link.slug');
+        $createRes->assertJsonPath('data.tracked_url', "https://limitra.com.ng/l/{$slug}");
+        $this->actingAs(User::factory()->create(), 'api')->withHeader('User-Agent', 'Mozilla/5.0')
+            ->getJson("/api/v1/l/{$slug}")
+            ->assertOk()
+            ->assertJsonPath('data.destination_url', '/product/flagship-phone')
+            ->assertCookie(AffiliateAttributionService::COOKIE_NAME);
 
         $linkId = $createRes->json('data.link.id');
 

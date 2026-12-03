@@ -34,7 +34,7 @@ class ContentController extends BaseController
     {
         $channel = (string) $request->input('channel', 'web');
         $version = (string) Cache::get('storefront:home:version', '1');
-        $cacheKey = "storefront:home:2:v{$version}:{$channel}";
+        $cacheKey = "storefront:home:3:v{$version}:{$channel}";
 
         $payload = Cache::remember($cacheKey, 1800, function () use ($channel): array {
             $now = now();
@@ -71,10 +71,10 @@ class ContentController extends BaseController
 
             return [
                 'channel' => $channel,
-                'categories' => $featuredCategories,
-                'featured_products' => $featuredProducts,
-                'promotions' => $activePromotions,
-                'featured_videos' => $featuredVideos,
+                'categories' => $featuredCategories->toArray(),
+                'featured_products' => $featuredProducts->toArray(),
+                'promotions' => $activePromotions->toArray(),
+                'featured_videos' => $featuredVideos->toArray(),
             ];
         });
 

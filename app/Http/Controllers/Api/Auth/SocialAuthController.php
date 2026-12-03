@@ -209,6 +209,7 @@ class SocialAuthController extends BaseController
 
         return $this->success([
             'token' => $jwtToken,
+            'refresh_token' => $this->authSessions->issueRefreshCredential($session),
             'token_type' => 'bearer',
             'expires_in' => auth('api')->factory()->getTTL() * 60,
             'user' => new UserResource($user->load('profile')),

@@ -13,6 +13,16 @@ class AuthSessionManager
 
     private const TOUCH_KEY_PREFIX = 'auth-session-touch:';
 
+    public function issueRefreshCredential(AuthSession $session): string
+    {
+        $credential = bin2hex(random_bytes(32));
+        $session->refresh_token_hash = hash('sha256', $credential);
+        $session->refresh_expires_at ??= now()->addMinutes((int) config('jwt.refresh_ttl', 20160));
+        $session->save();
+
+        return $credential;
+    }
+
     public function isActive(string $sessionId, int $userId): bool
     {
         $cached = Cache::get($this->key($sessionId));

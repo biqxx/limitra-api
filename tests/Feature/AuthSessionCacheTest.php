@@ -20,6 +20,7 @@ class AuthSessionCacheTest extends TestCase
 
         Cache::flush();
         config([
+            'jwt.secret' => 'test-secret-with-at-least-thirty-two-characters',
             'auth_sessions.cache_ttl' => 300,
             'auth_sessions.negative_cache_ttl' => 30,
             'auth_sessions.touch_interval' => 300,
@@ -96,6 +97,25 @@ class AuthSessionCacheTest extends TestCase
             $session->expires_at->getTimestamp(),
             Cache::get('auth-session:'.$session->id)['expires_at'],
         );
+    }
+
+    public function test_refresh_credential_rotates_after_access_expiry_and_cannot_be_used_after_revocation(): void
+    {
+        $session = $this->authSession();
+        $manager = app(AuthSessionManager::class);
+        $session->update(['expires_at' => now()->subMinute()]);
+        $credential = $manager->issueRefreshCredential($session);
+        $this->assertNotSame($credential, $session->refresh_token_hash);
+
+        $route = '/api/v1/auth/session/refresh';
+        $response = $this->postJson($route, ['refresh_token' => $credential])
+            ->assertOk()->assertJsonStructure(['data' => ['access_token', 'refresh_token']]);
+        $replacement = $response->json('data.refresh_token');
+        $this->assertNotSame($credential, $replacement);
+
+        $this->postJson($route, ['refresh_token' => $credential])->assertUnauthorized();
+        $manager->revoke($session->fresh());
+        $this->postJson($route, ['refresh_token' => $replacement])->assertUnauthorized();
     }
 
     private function authSession(): AuthSession

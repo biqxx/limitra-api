@@ -59,7 +59,7 @@ class CustomerAccountController extends BaseController
         $currentSessionId = auth('api')->payload()->get('sid');
         $sessions = auth('api')->user()->authSessions()
             ->whereNull('revoked_at')
-            ->where('expires_at', '>', now())
+            ->where(fn ($query) => $query->where('expires_at', '>', now())->orWhere('refresh_expires_at', '>', now()))
             ->latest('last_used_at')
             ->get()
             ->map(fn (AuthSession $session) => [
@@ -68,7 +68,7 @@ class CustomerAccountController extends BaseController
                 'ip_address' => $session->ip_address,
                 'user_agent' => $session->user_agent,
                 'last_used_at' => $session->last_used_at,
-                'expires_at' => $session->expires_at,
+                'expires_at' => $session->refresh_expires_at?->max($session->expires_at) ?? $session->expires_at,
                 'current' => $session->id === $currentSessionId,
             ]);
 

@@ -199,7 +199,7 @@ class AuthController extends BaseController
         $jwtToken = auth('api')->claims(['sid' => $session->id])->login($user);
 
         return $this->success(
-            $this->tokenPayload($jwtToken, $user),
+            $this->tokenPayload($jwtToken, $user, $this->authSessions->issueRefreshCredential($session)),
             'Email verified successfully.'
         );
     }
@@ -293,7 +293,7 @@ class AuthController extends BaseController
         $jwtToken = auth('api')->claims(['sid' => $session->id])->login($user);
 
         return $this->success(
-            $this->tokenPayload($jwtToken, $user->load('profile')),
+            $this->tokenPayload($jwtToken, $user->load('profile'), $this->authSessions->issueRefreshCredential($session)),
             'Logged in successfully.'
         );
     }
@@ -354,6 +354,38 @@ class AuthController extends BaseController
             $this->tokenPayload($newToken, auth('api')->user()),
             'Token refreshed.'
         );
+    }
+
+    public function refreshSession(Request $request): JsonResponse
+    {
+        $credential = $request->validate([
+            'refresh_token' => ['required', 'string', 'regex:/^[a-f0-9]{64}$/'],
+        ])['refresh_token'];
+
+        return DB::transaction(function () use ($credential): JsonResponse {
+            $session = AuthSession::query()
+                ->where('refresh_token_hash', hash('sha256', $credential))
+                ->whereNull('revoked_at')
+                ->where('refresh_expires_at', '>', now())
+                ->lockForUpdate()
+                ->first();
+            $user = $session?->user;
+            if (! $user) {
+                return $this->error('Session has expired or been revoked.', 401);
+            }
+            if ($this->userStatuses->isDeactivated($user) || $this->userStatuses->isSuspended($user)) {
+                return $this->error('This account is unavailable.', 403);
+            }
+
+            $guard = auth('api');
+            $token = $guard->claims(['sid' => $session->id])->login($user);
+            $session->last_used_at = now();
+            $session->expires_at = now()->addMinutes($guard->factory()->getTTL());
+            $refresh = $this->authSessions->issueRefreshCredential($session);
+            DB::afterCommit(fn () => $this->authSessions->remember($session));
+
+            return $this->success($this->tokenPayload($token, $user, $refresh), 'Session refreshed.');
+        }, 3);
     }
 
     /**
@@ -493,7 +525,7 @@ class AuthController extends BaseController
     //  Private helpers
     // ═══════════════════════════════════════════════════════════════════════
 
-    private function tokenPayload(string $token, mixed $user): array
+    private function tokenPayload(string $token, mixed $user, ?string $refreshToken = null): array
     {
         if ($user instanceof User) {
             $user->loadMissing('profile', 'roles.permissions');
@@ -501,6 +533,7 @@ class AuthController extends BaseController
 
         return [
             'access_token' => $token,
+            ...($refreshToken ? ['refresh_token' => $refreshToken] : []),
             'token_type' => 'bearer',
             'expires_in' => auth('api')->factory()->getTTL() * 60, // seconds
             'user' => new UserResource($user),

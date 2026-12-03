@@ -15,6 +15,7 @@ Route::post('resend-verification', [AuthController::class, 'resendVerification']
     ->middleware('throttle:3,15')
     ->name('auth.resend-verification');
 Route::post('login', [AuthController::class, 'login'])->middleware('throttle:10,1')->name('auth.login');
+Route::post('auth/session/refresh', [AuthController::class, 'refreshSession'])->middleware('throttle:30,1')->name('auth.session.refresh');
 Route::post('forgot-password', [AuthController::class, 'forgotPassword'])
     ->middleware('throttle:5,1')
     ->name('auth.forgot-password');

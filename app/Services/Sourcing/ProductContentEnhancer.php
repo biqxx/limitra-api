@@ -50,11 +50,11 @@ class ProductContentEnhancer
                     ->post('chat/completions', [
                         'model' => $model,
                         'max_tokens' => max(1024, (int) config('ai.openrouter.max_tokens')),
-                        'temperature' => 0.2,
+                        'temperature' => 0.35,
                         'messages' => [
                             [
                                 'role' => 'system',
-                                'content' => 'You are a careful ecommerce catalog editor. Return only valid JSON and never invent product facts.',
+                                'content' => 'You are a senior conversion copywriter and ecommerce catalog editor for a premium marketplace. Return only valid JSON, write persuasive benefit-led copy grounded in real product facts, and never invent specifications.',
                             ],
                             ['role' => 'user', 'content' => $prompt],
                         ],
@@ -133,9 +133,12 @@ Return exactly one JSON object with this shape:
 Rules:
 - Use only facts supported by the supplier product. Never invent specifications, compatibility, materials, dimensions, warranties, or included items.
 - Preserve the supplier's real brand when present.
-- Write a clear, natural product name without keyword stuffing.
-- Write a polished, shopper-friendly description of 2 to 4 sentences. Do NOT repeat the product name, model number, or generic filler openings (like "Experience...", "Introducing...", or "Upgrade your...") at the beginning—lead immediately with the product's most compelling concrete benefits, features, and specifications.
-- Write a punchy, self-contained meta_description of 90 to 135 characters for link previews (WhatsApp, social cards, and search snippets). Do NOT repeat the product name or brand (they already appear in the title above it). Front-load the top 2 to 3 enticing specs or benefits as a complete sentence or phrase that will not be cut off mid-thought.
+- Write a high-converting, scannable product `name` (45–85 characters): front-load the real Brand + Core Product Name + 1 to 2 standout buyer-motivating specs or differentiators (e.g. size, material, battery life, waterproof rating, capacity) that immediately spark interest without keyword stuffing, all-caps, or spammy hype.
+- Write a persuasive, conversion-focused `description` of 3 to 4 crisp sentences using buyer psychology:
+  1. Lead immediately with a compelling, specific benefit or everyday problem solved (never repeat the product title or start with generic filler like "Experience...", "Introducing...", or "Upgrade your...").
+  2. Translate the supplier's real features and specs into tangible lifestyle or performance outcomes the customer can picture using.
+  3. Reinforce quality, versatility, and confidence to buy (grounded strictly in real product facts) with a natural, tasteful closing nudge to make it theirs today.
+- Write a punchy, curiosity-and-benefit-driven `meta_description` of 90 to 135 characters for link previews (WhatsApp, social cards, and search snippets). Do NOT repeat the product name or brand (they already appear in the title above it). Front-load the top 2 to 3 enticing benefits/specs as a complete sentence that compels a click.
 - Include at most 8 useful specifications and exclude shipping, seller, ranking, and administrative details.
 - Choose category_id and subcategory_id only from the supplied category JSON. A subcategory must belong to the chosen category.
 - Return JSON only, without markdown or commentary.

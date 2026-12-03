@@ -69,8 +69,11 @@ class CheckoutQuoteService
             $address->country,
             $address->state,
             $address->city,
-            $address->redstar_city_code,
-            $address->redstar_town_id,
+            $address->gig_station_id,
+            $address->gig_service_centre_id,
+            null,
+            $address->latitude,
+            $address->longitude,
         );
         $shipping = collect($deliveryOptions)->firstWhere('code', $data['delivery_method']);
         if (! $shipping) {
@@ -151,7 +154,8 @@ class CheckoutQuoteService
                     'label' => $address->label, 'recipient_name' => $address->recipient_name, 'phone' => $address->phone,
                     'line1' => $address->line1, 'line2' => $address->line2, 'city' => $address->city,
                     'state' => $address->state, 'postal_code' => $address->postal_code, 'country' => $address->country,
-                    'redstar_city_code' => $address->redstar_city_code, 'redstar_town_id' => $address->redstar_town_id,
+                    'gig_station_id' => $address->gig_station_id, 'gig_service_centre_id' => $address->gig_service_centre_id,
+                    'latitude' => $address->latitude, 'longitude' => $address->longitude,
                 ],
                 'shipping_snapshot' => $shipping,
                 'promotion_snapshot' => $promotion,

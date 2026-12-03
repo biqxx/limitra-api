@@ -15,6 +15,7 @@ Route::middleware(['auth:api', 'active.session', 'permission:orders.update'])
 Route::middleware(['auth:api', 'active.session', 'permission:orders.fulfill'])
     ->group(function (): void {
         Route::post('orders/{order}/ship', [OrderController::class, 'ship'])->name('admin.orders.ship');
+        Route::post('orders/{order}/ship/gig', [OrderController::class, 'shipGig'])->name('admin.orders.ship.gig');
         Route::post('orders/{order}/ship/redstar', [OrderController::class, 'shipRedStar'])->name('admin.orders.ship.redstar');
         Route::get('orders/{order}/waybill', [OrderController::class, 'waybill'])->name('admin.orders.waybill');
         Route::post('orders/{order}/cancel-shipment', [OrderController::class, 'cancelShipment'])->name('admin.orders.cancel-shipment');

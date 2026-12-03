@@ -9,6 +9,7 @@ use App\Http\Resources\AdminRefundResource;
 use App\Http\Resources\OrderResource;
 use App\Models\Order\Order;
 use App\Services\Admin\AuditEventService;
+use App\Services\Logistics\GigShipmentService;
 use App\Services\Logistics\RedStarShipmentService;
 use App\Services\Order\OrderLifecycleService;
 use App\Services\Payment\RefundService;
@@ -106,6 +107,24 @@ class OrderController extends BaseController
         return $this->success(new OrderResource($order->load(self::DETAIL_RELATIONS)), 'Order shipped.');
     }
 
+    public function shipGig(Request $request, Order $order, GigShipmentService $gigShipments): JsonResponse
+    {
+        $data = $request->validate([
+            'vehicle_type' => ['nullable', 'integer', 'in:0,1,2,3'],
+            'estimated_delivery_at' => ['nullable', 'date', 'after:now'],
+            'location' => ['nullable', 'string', 'max:150'],
+            'note' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        try {
+            $order = $gigShipments->dispatch($order, $data, (int) auth('api')->id());
+        } catch (RuntimeException $exception) {
+            return $this->error($exception->getMessage(), 502);
+        }
+
+        return $this->success(new OrderResource($order->load(self::DETAIL_RELATIONS)), 'Order dispatched to GIG Logistics.');
+    }
+
     public function shipRedStar(Request $request, Order $order, RedStarShipmentService $redStarShipments): JsonResponse
     {
         $data = $request->validate([
@@ -129,21 +148,29 @@ class OrderController extends BaseController
         return $this->success(new OrderResource($order->load(self::DETAIL_RELATIONS)), 'Order dispatched to Red Star Logistics.');
     }
 
-    public function waybill(Request $request, Order $order, RedStarShipmentService $redStarShipments): JsonResponse
+    public function waybill(Request $request, Order $order, GigShipmentService $gigShipments, RedStarShipmentService $redStarShipments): JsonResponse
     {
         $mini = filter_var($request->query('mini', false), FILTER_VALIDATE_BOOLEAN);
 
         try {
-            return $this->success($redStarShipments->waybill($order, $mini));
+            if ($order->shipment?->courier === 'redstar') {
+                return $this->success($redStarShipments->waybill($order, $mini));
+            }
+
+            return $this->success($gigShipments->waybill($order));
         } catch (RuntimeException $exception) {
             return $this->error($exception->getMessage(), 502);
         }
     }
 
-    public function cancelShipment(Order $order, RedStarShipmentService $redStarShipments): JsonResponse
+    public function cancelShipment(Order $order, GigShipmentService $gigShipments, RedStarShipmentService $redStarShipments): JsonResponse
     {
         try {
-            return $this->success($redStarShipments->cancel($order), 'Red Star shipment cancelled.');
+            if ($order->shipment?->courier === 'redstar') {
+                return $this->success($redStarShipments->cancel($order), 'Red Star shipment cancelled.');
+            }
+
+            return $this->success($gigShipments->cancel($order), 'GIG Logistics shipment cancelled.');
         } catch (RuntimeException $exception) {
             return $this->error($exception->getMessage(), 502);
         }

@@ -25,6 +25,10 @@ class Address extends Model
         'postal_code',
         'redstar_city_code',
         'redstar_town_id',
+        'gig_station_id',
+        'gig_service_centre_id',
+        'latitude',
+        'longitude',
         'is_default',
     ];
 
@@ -32,6 +36,10 @@ class Address extends Model
     {
         return [
             'redstar_town_id' => 'integer',
+            'gig_station_id' => 'integer',
+            'gig_service_centre_id' => 'integer',
+            'latitude' => 'float',
+            'longitude' => 'float',
             'is_default' => 'boolean',
         ];
     }

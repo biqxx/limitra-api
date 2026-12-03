@@ -4,20 +4,22 @@ namespace App\Services\Commerce;
 
 use App\Models\Cart\Cart;
 use App\Models\Commerce\DeliveryZone;
-use App\Services\Logistics\RedStarService;
+use App\Services\Logistics\GigLogisticsService;
 
 class DeliveryService
 {
-    public function __construct(private readonly RedStarService $redStar) {}
+    public function __construct(private readonly GigLogisticsService $gig) {}
 
     public function options(
         Cart $cart,
         string $country,
         string $state,
         ?string $city,
-        ?string $redstarCityCode = null,
-        ?int $redstarTownId = null,
+        ?int $gigStationId = null,
+        ?int $gigServiceCentreId = null,
         ?int $pickupType = null,
+        ?float $latitude = null,
+        ?float $longitude = null,
     ): array {
         $cart->loadMissing(['items.product.sources', 'items.variant']);
         $subtotal = $cart->items->sum(fn ($item) => (float) ($item->variant?->price ?? $item->product->effectivePrice()) * $item->quantity);
@@ -29,10 +31,12 @@ class DeliveryService
             $country,
             $state,
             $city,
-            $redstarCityCode,
-            $redstarTownId,
+            $gigStationId,
+            $gigServiceCentreId,
             $weightKg,
             $pickupType,
+            $latitude,
+            $longitude,
         );
     }
 
@@ -42,12 +46,14 @@ class DeliveryService
         string $country,
         string $state,
         ?string $city,
-        ?string $redstarCityCode = null,
-        ?int $redstarTownId = null,
+        ?int $gigStationId = null,
+        ?int $gigServiceCentreId = null,
         ?float $weightKg = null,
         ?int $pickupType = null,
+        ?float $latitude = null,
+        ?float $longitude = null,
     ): array {
-        if (! $redstarCityCode || ! $redstarTownId) {
+        if (! $gigStationId || $gigStationId <= 0) {
             return [];
         }
 
@@ -62,17 +68,21 @@ class DeliveryService
             return [];
         }
 
-        $effectiveWeight = $weightKg ?? (float) config('services.redstar.default_weight_kg', 1.0);
-        $feeResult = $this->redStar->calculateDeliveryFee(
-            recipientCityCode: $redstarCityCode,
-            recipientTownId: $redstarTownId,
+        $effectiveWeight = $weightKg ?? (float) config('services.gig.default_weight_kg', 1.0);
+        $effectivePickup = $pickupType ?? (int) config('services.gig.default_pickup_options', GigLogisticsService::PICKUP_HOME_DELIVERY);
+
+        $feeResult = $this->gig->calculateDeliveryFee(
+            receiverStationId: $gigStationId,
+            receiverServiceCentreId: $gigServiceCentreId,
             weightKg: $effectiveWeight,
-            pickupType: $pickupType,
+            pickupOptions: $effectivePickup,
+            latitude: $latitude,
+            longitude: $longitude,
         );
         $liveFee = $feeResult['fee'];
 
         return $zone->methods->filter(fn ($method) => $method->pivot->active
-            && $method->code === 'redstar'
+            && $method->code === 'gig'
             && ($method->pivot->minimum_order === null || $subtotal >= (float) $method->pivot->minimum_order))
             ->map(function ($method) use ($subtotal, $zone, $currency, $liveFee, $effectiveWeight) {
                 $fee = $liveFee;
@@ -85,7 +95,7 @@ class DeliveryService
                     'code' => $method->code,
                     'name' => $method->name,
                     'type' => $method->type,
-                    'carrier' => 'redstar',
+                    'carrier' => 'gig',
                     'zone' => ['id' => $zone->id, 'name' => $zone->name],
                     'weight_kg' => round($effectiveWeight, 2),
                     'fee' => number_format($fee, 2, '.', ''),
@@ -100,7 +110,7 @@ class DeliveryService
 
     private function cartWeightKg(Cart $cart): float
     {
-        $defaultWeight = (float) config('services.redstar.default_weight_kg', 1.0);
+        $defaultWeight = (float) config('services.gig.default_weight_kg', 1.0);
         $total = 0.0;
 
         foreach ($cart->items as $item) {

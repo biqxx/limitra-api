@@ -57,6 +57,27 @@ return [
         'fee_cache_ttl' => (int) env('REDSTAR_FEE_CACHE_TTL', 3600),
     ],
 
+    'gig' => [
+        'base_url' => env('GIG_BASE_URL', 'https://dev-thirdpartynode.theagilitysystems.com'),
+        'email' => env('GIG_EMAIL', 'gigtestsystems@gmail.com'),
+        'password' => env('GIG_PASSWORD', 'GiGL1324@!'),
+        'timeout' => (int) env('GIG_TIMEOUT', 15),
+        'sender_station_id' => (int) env('GIG_SENDER_STATION_ID', 4),
+        'sender_name' => env('GIG_SENDER_NAME', 'Limitra'),
+        'sender_address' => env('GIG_SENDER_ADDRESS', 'Lagos Warehouse'),
+        'sender_locality' => env('GIG_SENDER_LOCALITY', 'Lagos'),
+        'sender_phone' => env('GIG_SENDER_PHONE', ''),
+        'sender_latitude' => (float) env('GIG_SENDER_LATITUDE', 6.451),
+        'sender_longitude' => (float) env('GIG_SENDER_LONGITUDE', 3.4844),
+        'default_weight_kg' => (float) env('GIG_DEFAULT_WEIGHT_KG', 1.0),
+        'default_vehicle_type' => (int) env('GIG_DEFAULT_VEHICLE_TYPE', 2),
+        'default_pickup_options' => (int) env('GIG_DEFAULT_PICKUP_OPTIONS', 1),
+        'default_special_package_id' => (int) env('GIG_DEFAULT_SPECIAL_PACKAGE_ID', 0),
+        'token_cache_ttl' => (int) env('GIG_TOKEN_CACHE_TTL', 43200),
+        'location_cache_ttl' => (int) env('GIG_LOCATION_CACHE_TTL', 86400),
+        'fee_cache_ttl' => (int) env('GIG_FEE_CACHE_TTL', 3600),
+    ],
+
     'supplier' => [
         'base_url' => env('SUPPLIER_SERVICE_URL'),
         'secret' => env('SUPPLIER_SERVICE_SECRET'),

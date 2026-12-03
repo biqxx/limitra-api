@@ -110,6 +110,12 @@ Schedule::command('products:expire-discounts')
     ->onOneServer()
     ->name('products:expire-discounts');
 
+Schedule::command('gig:sync-shipments')
+    ->everyThirtyMinutes()
+    ->withoutOverlapping()
+    ->onOneServer()
+    ->name('gig:sync-shipments');
+
 Schedule::command('redstar:sync-shipments')
     ->everyThirtyMinutes()
     ->withoutOverlapping()

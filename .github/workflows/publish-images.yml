@@ -67,3 +67,32 @@ jobs:
           path: limitra-user-service.tar.gz
           retention-days: 1
           if-no-files-found: error
+
+  deploy:
+    needs: publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy and migrate on EC2
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST || '3.216.237.224' }}
+          EC2_USER: ${{ secrets.EC2_USER || 'ubuntu' }}
+        shell: bash
+        run: |
+          if [ -z "$EC2_SSH_KEY" ]; then
+            echo "EC2_SSH_KEY secret is not configured; skipping automatic EC2 deploy."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no "$EC2_USER@$EC2_HOST" "
+            set -eu
+            cd /opt/apps/limitra-user-service
+            export LIMITRA_API_ENV_FILE=.env.production
+            docker compose --env-file .env.production -f compose.production.yml --profile tools pull
+            docker compose --env-file .env.production -f compose.production.yml --profile tools run --rm --no-deps migrate
+            docker compose --env-file .env.production -f compose.production.yml up -d --no-build --remove-orphans
+            docker compose --env-file .env.production -f compose.production.yml ps
+          "

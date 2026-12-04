@@ -47,11 +47,6 @@ return new class extends Migration
 
             $redstarId = DB::table('delivery_methods')->where('code', 'redstar')->value('id');
             if ($redstarId) {
-                DB::table('delivery_methods')->where('id', $redstarId)->update([
-                    'active' => false,
-                    'updated_at' => $now,
-                ]);
-
                 if (Schema::hasTable('delivery_zone_method')) {
                     $pivots = DB::table('delivery_zone_method')->where('delivery_method_id', $redstarId)->get();
                     foreach ($pivots as $pivot) {
@@ -64,13 +59,12 @@ return new class extends Migration
                             DB::table('delivery_zone_method')->insert([
                                 'delivery_zone_id' => $pivot->delivery_zone_id,
                                 'delivery_method_id' => $gigId,
-                                'base_fee' => $pivot->base_fee ?? 0,
-                                'per_kg_fee' => $pivot->per_kg_fee ?? 0,
+                                'fee' => $pivot->fee,
                                 'minimum_order' => $pivot->minimum_order,
                                 'free_shipping_threshold' => $pivot->free_shipping_threshold,
                                 'estimated_days_min' => $pivot->estimated_days_min ?? 2,
                                 'estimated_days_max' => $pivot->estimated_days_max ?? 5,
-                                'active' => true,
+                                'active' => $pivot->active,
                                 'created_at' => $now,
                                 'updated_at' => $now,
                             ]);

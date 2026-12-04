@@ -8,20 +8,41 @@ use App\Models\Microstore\MicrostoreEvent;
 use App\Models\Microstore\MicrostoreProduct;
 use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
+use App\Models\User;
 use App\Notifications\Microstore\MicrostoreRegisteredNotification;
-use App\Services\Settings\BusinessSettingsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use OpenApi\Attributes as OA;
 
+#[OA\Schema(
+    schema: 'StoreApplication',
+    required: ['name', 'social_handles', 'estimated_followers'],
+    properties: [
+        new OA\Property(property: 'name', type: 'string', maxLength: 150),
+        new OA\Property(property: 'slug', type: 'string', maxLength: 100),
+        new OA\Property(property: 'tagline', type: 'string', maxLength: 255),
+        new OA\Property(property: 'bio', type: 'string'),
+        new OA\Property(property: 'logo_url', type: 'string', format: 'uri', maxLength: 500),
+        new OA\Property(property: 'banner_url', type: 'string', format: 'uri', maxLength: 500),
+        new OA\Property(property: 'theme_color', type: 'string', maxLength: 20),
+        new OA\Property(property: 'settings', type: 'object'),
+        new OA\Property(property: 'social_handles', type: 'array', maxItems: 20, minItems: 1, items: new OA\Items(
+            required: ['platform', 'handle'],
+            properties: [
+                new OA\Property(property: 'platform', type: 'string', maxLength: 40),
+                new OA\Property(property: 'handle', type: 'string', maxLength: 255),
+            ],
+            type: 'object',
+        )),
+        new OA\Property(property: 'estimated_followers', type: 'integer', maximum: 2147483647, minimum: 0),
+    ],
+    type: 'object',
+)]
 class MicrostoreOwnerController extends BaseController
 {
-    public function __construct(
-        private readonly BusinessSettingsService $settings,
-    ) {}
-
     public function show(Request $request): JsonResponse
     {
         $user = $request->user('api');
@@ -36,7 +57,7 @@ class MicrostoreOwnerController extends BaseController
             return $this->error('Microstore not found for this account.', 404);
         }
 
-        return $this->success($microstore);
+        return $this->success($microstore->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS));
     }
 
     public function store(Request $request): JsonResponse
@@ -44,14 +65,9 @@ class MicrostoreOwnerController extends BaseController
         $user = $request->user('api');
         $storeType = $this->resolveStoreType($request);
 
-        if (Microstore::where('user_id', $user->id)->where('type', $storeType)->exists()) {
-            $label = $storeType === 'celebrity' ? 'celebrity store' : 'microstore';
-
-            return $this->error("You already have an active {$label}.", 422);
-        }
-
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:150'],
+            ...$this->audienceRules(),
             'slug' => ['nullable', 'string', 'max:100', 'unique:microstores,slug'],
             'tagline' => ['nullable', 'string', 'max:255'],
             'bio' => ['nullable', 'string'],
@@ -65,32 +81,48 @@ class MicrostoreOwnerController extends BaseController
             ? Str::slug($validated['slug'])
             : Str::slug($validated['name']).'-'.strtolower(Str::random(4));
 
-        $requireModeration = (bool) $this->settings->value('microstores.require_moderation', false);
+        $microstore = DB::transaction(function () use ($user, $storeType, $slug, $validated): ?Microstore {
+            User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            if (Microstore::where('user_id', $user->id)->where('type', $storeType)->exists()) {
+                return null;
+            }
 
-        $microstore = Microstore::create([
-            'user_id' => $user->id,
-            'type' => $storeType,
-            'name' => $validated['name'],
-            'slug' => $slug,
-            'tagline' => $validated['tagline'] ?? null,
-            'bio' => $validated['bio'] ?? null,
-            'logo_url' => $validated['logo_url'] ?? null,
-            'banner_url' => $validated['banner_url'] ?? null,
-            'theme_color' => $validated['theme_color'] ?? '#000000',
-            'status' => $requireModeration ? 'pending_review' : 'active',
-            'moderation_status' => $requireModeration ? 'pending' : 'approved',
-            'settings' => $validated['settings'] ?? [],
-        ]);
+            $microstore = Microstore::create([
+                'user_id' => $user->id,
+                'type' => $storeType,
+                'name' => $validated['name'],
+                'slug' => $slug,
+                'tagline' => $validated['tagline'] ?? null,
+                'bio' => $validated['bio'] ?? null,
+                'logo_url' => $validated['logo_url'] ?? null,
+                'banner_url' => $validated['banner_url'] ?? null,
+                'theme_color' => $validated['theme_color'] ?? '#000000',
+                'status' => 'pending_review',
+                'moderation_status' => 'pending',
+                'social_handles' => $validated['social_handles'],
+                'estimated_followers' => $validated['estimated_followers'],
+                'settings' => $validated['settings'] ?? [],
+            ]);
 
-        $microstore->assignOwnerRole();
+            $microstore->assignOwnerRole();
+
+            return $microstore;
+        });
+
+        if (! $microstore) {
+            $label = $storeType === 'celebrity' ? 'celebrity store' : 'microstore';
+
+            return $this->error("You already have a {$label} or an application for one.", 422);
+        }
 
         $user->notify(new MicrostoreRegisteredNotification(
             $microstore->name,
             $microstore->slug,
-            $requireModeration,
+            true,
+            $storeType,
         ));
 
-        return $this->success($microstore, 'Microstore created successfully.', 201);
+        return $this->success($microstore->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), 'Store application submitted for review.', 201);
     }
 
     public function update(Request $request): JsonResponse
@@ -111,6 +143,40 @@ class MicrostoreOwnerController extends BaseController
         $microstore->update($validated);
 
         return $this->success($microstore->fresh(), 'Microstore updated successfully.');
+    }
+
+    public function resubmitApplication(Request $request): JsonResponse
+    {
+        $store = $this->ownedStoreOrFail($request, $request->user('api')->id);
+        $audience = $request->validate($this->audienceRules());
+
+        $store = DB::transaction(function () use ($store, $audience): Microstore {
+            $store = Microstore::whereKey($store->id)->lockForUpdate()->firstOrFail();
+            abort_unless($store->moderation_status === 'rejected', 422, 'Only rejected applications can be resubmitted.');
+            $store->update([
+                ...$audience,
+                'status' => 'pending_review',
+                'moderation_status' => 'pending',
+                'moderation_notes' => null,
+                'moderated_by' => null,
+                'moderated_at' => null,
+            ]);
+
+            return $store;
+        });
+
+        return $this->success($store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), 'Application resubmitted for review.');
+    }
+
+    private function audienceRules(): array
+    {
+        return [
+            'social_handles' => ['required', 'array', 'list', 'min:1', 'max:20'],
+            'social_handles.*' => ['required', 'array:platform,handle'],
+            'social_handles.*.platform' => ['required', 'string', 'max:40'],
+            'social_handles.*.handle' => ['required', 'string', 'max:255'],
+            'estimated_followers' => ['required', 'integer', 'min:0', 'max:2147483647'],
+        ];
     }
 
     public function addProduct(Request $request): JsonResponse

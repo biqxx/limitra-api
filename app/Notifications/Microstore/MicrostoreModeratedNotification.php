@@ -22,6 +22,7 @@ class MicrostoreModeratedNotification extends Notification implements ShouldQueu
         private readonly string $storeSlug,
         private readonly string $moderationStatus,
         private readonly ?string $notes = null,
+        private readonly string $storeType = 'microstore',
     ) {}
 
     /** @return array<int, string> */
@@ -61,8 +62,8 @@ class MicrostoreModeratedNotification extends Notification implements ShouldQueu
             'severity' => $approved ? 'success' : 'warning',
             'action' => [
                 'type' => 'open_microstore',
-                'label' => 'View store',
-                'url' => rtrim((string) config('app.frontend_url'), '/')."/stores/{$this->storeSlug}",
+                'label' => $approved ? 'View store' : 'Manage store',
+                'url' => $this->storeUrl($approved),
             ],
             'metadata' => [
                 'store_name' => $this->storeName,
@@ -71,6 +72,16 @@ class MicrostoreModeratedNotification extends Notification implements ShouldQueu
                 'notes' => $this->notes,
             ],
         ];
+    }
+
+    private function storeUrl(bool $approved): string
+    {
+        $celebrity = ($this->storeType ?? 'microstore') === 'celebrity';
+        $path = $approved
+            ? ($celebrity ? '/celebrity-stores/' : '/microstores/').rawurlencode($this->storeSlug)
+            : ($celebrity ? '/celebrity-store/dashboard' : '/microstore/dashboard');
+
+        return rtrim((string) config('app.frontend_url'), '/').$path;
     }
 
     public function toMail(object $notifiable): MailMessage
@@ -84,7 +95,7 @@ class MicrostoreModeratedNotification extends Notification implements ShouldQueu
 
         if ($approved) {
             $mail->line("Great news! Your store \"{$this->storeName}\" has been approved by an administrator and is now live.")
-                ->action('View Your Store', rtrim((string) config('app.frontend_url'), '/')."/stores/{$this->storeSlug}");
+                ->action('View Your Store', $this->storeUrl($approved));
         } else {
             $mail->line("Your store \"{$this->storeName}\" moderation status has been updated to: {$this->moderationStatus}.")
                 ->when($this->notes, fn (MailMessage $msg) => $msg->line("Notes: {$this->notes}"));
@@ -93,4 +104,3 @@ class MicrostoreModeratedNotification extends Notification implements ShouldQueu
         return $mail;
     }
 }
-

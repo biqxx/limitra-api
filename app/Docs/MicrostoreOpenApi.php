@@ -56,7 +56,8 @@ class MicrostoreOpenApi
             content: new OA\JsonContent(
                 required: ['moderation_status'],
                 properties: [
-                    new OA\Property(property: 'moderation_status', type: 'string', enum: ['approved', 'rejected', 'suspended]']),
+                    new OA\Property(property: 'moderation_status', type: 'string', enum: ['approved', 'rejected', 'suspended']),
+                    new OA\Property(property: 'social_review_confirmed', description: 'Required to approve a store application with submitted social profiles.', type: 'boolean'),
                     new OA\Property(property: 'moderation_notes', type: 'string', nullable: true),
                 ]
             )
@@ -182,24 +183,9 @@ class MicrostoreOpenApi
     #[OA\Post(
         path: '/my-microstore',
         tags: ['Microstores - Creator Studio'],
-        summary: 'Create new creator microstore',
+        summary: 'Submit a Microstore application for admin review',
         security: [['bearerAuth' => []]],
-        requestBody: new OA\RequestBody(
-            required: true,
-            content: new OA\JsonContent(
-                required: ['name'],
-                properties: [
-                    new OA\Property(property: 'name', type: 'string'),
-                    new OA\Property(property: 'slug', type: 'string', nullable: true),
-                    new OA\Property(property: 'tagline', type: 'string', nullable: true),
-                    new OA\Property(property: 'bio', type: 'string', nullable: true),
-                    new OA\Property(property: 'logo_url', type: 'string', nullable: true),
-                    new OA\Property(property: 'banner_url', type: 'string', nullable: true),
-                    new OA\Property(property: 'theme_color', type: 'string', nullable: true),
-                    new OA\Property(property: 'settings', type: 'array', nullable: true, items: new OA\Items(type: 'string')),
-                ]
-            )
-        ),
+        requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(ref: '#/components/schemas/StoreApplication')),
         responses: [
             new OA\Response(response: 201, description: 'Operation successful', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse')),
             new OA\Response(response: 401, description: 'Unauthenticated', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),

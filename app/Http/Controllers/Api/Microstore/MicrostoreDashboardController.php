@@ -10,6 +10,7 @@ use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
 use App\Models\Product\Review;
 use App\Services\Settings\BusinessSettingsService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -41,9 +42,9 @@ class MicrostoreDashboardController extends BaseController
 
         $query = OrderItem::query()
             ->with(['order', 'product.productImages'])
-            ->whereHas('order', function ($q) use ($microstore, $status): void {
-                $q->where('microstore_id', $microstore->id)
-                    ->when($status, fn ($oq) => $oq->where('status', $status));
+            ->where('order_items.microstore_id', $microstore->id)
+            ->whereHas('order', function ($q) use ($status): void {
+                $q->when($status, fn ($oq) => $oq->where('status', $status));
             })
             ->when($search !== '', function ($q) use ($search): void {
                 $needle = '%'.mb_strtolower($search).'%';
@@ -85,7 +86,7 @@ class MicrostoreDashboardController extends BaseController
         })->values();
 
         $statusBreakdown = Order::query()
-            ->where('microstore_id', $microstore->id)
+            ->whereHas('items', fn ($items) => $items->where('microstore_id', $microstore->id))
             ->select('status', DB::raw('COUNT(*) as count'))
             ->groupBy('status')
             ->pluck('count', 'status');
@@ -102,62 +103,11 @@ class MicrostoreDashboardController extends BaseController
         ], 'Store product orders retrieved.');
     }
 
-    /**
-     * Bulk update status on orders belonging to this store.
-     */
-    #[OA\Patch(
-        path: '/my-microstore/orders/bulk-status',
-        tags: ['My Microstore'],
-        summary: 'Bulk update status for microstore orders',
-        security: [['bearerAuth' => []]],
-        responses: [new OA\Response(response: 200, description: 'Orders updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse'))]
-    )]
     public function bulkOrderStatus(Request $request): JsonResponse
     {
-        $microstore = $this->ownedStoreOrFail($request);
+        $this->ownedStoreOrFail($request);
 
-        $validated = $request->validate([
-            'order_ids' => ['required', 'array', 'min:1', 'max:100'],
-            'order_ids.*' => ['integer'],
-            'status' => ['required', 'in:pending,confirmed,processing,shipped,delivered,cancelled'],
-            'fulfilment_status' => ['nullable', 'in:unfulfilled,processing,shipped,delivered,cancelled'],
-        ]);
-
-        $orderIds = array_values(array_unique(array_map('intval', $validated['order_ids'])));
-        $newStatus = $validated['status'];
-        $fulfilment = $validated['fulfilment_status'] ?? match ($newStatus) {
-            'delivered' => 'delivered',
-            'shipped' => 'shipped',
-            'processing', 'confirmed' => 'processing',
-            'cancelled' => 'cancelled',
-            default => 'unfulfilled',
-        };
-
-        $updatedIds = DB::transaction(function () use ($microstore, $orderIds, $newStatus, $fulfilment): array {
-            $orders = Order::query()
-                ->where('microstore_id', $microstore->id)
-                ->whereIn('id', $orderIds)
-                ->lockForUpdate()
-                ->get();
-
-            $ids = [];
-            foreach ($orders as $order) {
-                $order->update([
-                    'status' => $newStatus,
-                    'fulfilment_status' => $fulfilment,
-                ]);
-                $ids[] = $order->id;
-            }
-
-            return $ids;
-        });
-
-        return $this->success([
-            'updated_count' => count($updatedIds),
-            'updated_order_ids' => $updatedIds,
-            'status' => $newStatus,
-            'fulfilment_status' => $fulfilment,
-        ], 'Orders updated.');
+        return $this->error('Order status is managed by Limitra fulfilment.', 403);
     }
 
     #[OA\Get(
@@ -244,15 +194,17 @@ class MicrostoreDashboardController extends BaseController
         $microstore = $this->ownedStoreOrFail($request);
         $perPage = min(max($request->integer('per_page', 20), 1), 100);
 
+        $lines = OrderItem::query()->where('microstore_id', $microstore->id)
+            ->select('order_id')->selectRaw('SUM(line_total) AS store_subtotal')->groupBy('order_id');
         $rows = Order::query()
             ->with('user:id,name,username,email')
-            ->where('microstore_id', $microstore->id)
+            ->joinSub($lines, 'store_lines', 'store_lines.order_id', '=', 'orders.id')
             ->whereNotNull('user_id')
             ->select(
                 'user_id',
                 DB::raw('COUNT(*) as orders_count'),
-                DB::raw('COALESCE(SUM(COALESCE(total_amount, grand_total)), 0) as total_spent'),
-                DB::raw('MAX(created_at) as last_order_at')
+                DB::raw('SUM(store_lines.store_subtotal) as total_spent'),
+                DB::raw('MAX(orders.created_at) as last_order_at')
             )
             ->groupBy('user_id')
             ->orderByDesc('total_spent')
@@ -337,14 +289,11 @@ class MicrostoreDashboardController extends BaseController
         $microstore = $this->ownedStoreOrFail($request);
         $summary = $this->computeEarningsSummary($microstore);
 
-        $recentOrders = Order::query()
-            ->where('microstore_id', $microstore->id)
-            ->where('status', '!=', 'cancelled')
-            ->latest('id')
+        $recentOrders = $this->storeOrders($microstore)->latest('id')
             ->limit(25)
             ->get()
             ->map(function (Order $order) use ($summary): array {
-                $total = (float) ($order->total_amount ?? $order->grand_total ?? 0);
+                $total = $this->netStoreSales($order);
                 $commission = round($total * ($summary['commission_rate'] / 100), 2);
 
                 return [
@@ -354,7 +303,7 @@ class MicrostoreDashboardController extends BaseController
                     'commission_amount' => $commission,
                     'status' => $order->status,
                     'payment_status' => $order->payment_status,
-                    'earning_status' => $order->status === 'delivered' ? 'available' : 'pending',
+                    'earning_status' => $this->isSettled($order) ? 'available' : 'pending',
                     'created_at' => $order->created_at?->toIso8601String(),
                 ];
             })->values();
@@ -422,7 +371,8 @@ class MicrostoreDashboardController extends BaseController
         $amount = round((float) $validated['amount'], 2);
 
         $withdrawal = DB::transaction(function () use ($microstore, $user, $validated, $amount): MicrostoreWithdrawal {
-            Microstore::whereKey($microstore->id)->lockForUpdate()->first();
+            $store = Microstore::whereKey($microstore->id)->lockForUpdate()->firstOrFail();
+            abort_unless($store->isPubliclyActive(), 403, 'The store must be approved and active to request a withdrawal.');
             $summary = $this->computeEarningsSummary($microstore);
 
             if ($amount > $summary['available_balance']) {
@@ -457,14 +407,11 @@ class MicrostoreDashboardController extends BaseController
         $microstore = $this->ownedStoreOrFail($request);
         $summary = $this->computeEarningsSummary($microstore);
 
-        $credits = Order::query()
-            ->where('microstore_id', $microstore->id)
-            ->where('status', '!=', 'cancelled')
-            ->latest('id')
+        $credits = $this->storeOrders($microstore)->latest('id')
             ->limit(50)
             ->get()
             ->map(function (Order $order) use ($summary): array {
-                $total = (float) ($order->total_amount ?? $order->grand_total ?? 0);
+                $total = $this->netStoreSales($order);
 
                 return [
                     'id' => 'ord-'.$order->id,
@@ -472,7 +419,7 @@ class MicrostoreDashboardController extends BaseController
                     'direction' => 'credit',
                     'reference' => $order->number,
                     'amount' => round($total * ($summary['commission_rate'] / 100), 2),
-                    'status' => $order->status === 'delivered' ? 'settled' : 'pending',
+                    'status' => $this->isSettled($order) ? 'settled' : 'pending',
                     'description' => "Commission from order {$order->number}",
                     'created_at' => $order->created_at?->toIso8601String(),
                 ];
@@ -512,21 +459,20 @@ class MicrostoreDashboardController extends BaseController
         $defaultRate = $microstore->isCelebrityStore() ? 15.0 : 10.0;
         $commissionRate = (float) $this->settings->value('microstores.commission_rate', $defaultRate);
 
-        $grossSales = (float) Order::query()
-            ->where('microstore_id', $microstore->id)
-            ->where('status', '!=', 'cancelled')
-            ->sum(DB::raw('COALESCE(total_amount, grand_total, 0)'));
-
-        $deliveredSales = (float) Order::query()
-            ->where('microstore_id', $microstore->id)
-            ->where('status', 'delivered')
-            ->sum(DB::raw('COALESCE(total_amount, grand_total, 0)'));
-
-        $pendingSales = max(0.0, $grossSales - $deliveredSales);
-
-        $totalEarned = round($grossSales * ($commissionRate / 100), 2);
-        $settledEarned = round($deliveredSales * ($commissionRate / 100), 2);
-        $pendingEarnings = round($pendingSales * ($commissionRate / 100), 2);
+        $grossSales = 0.0;
+        $settledEarned = 0.0;
+        $pendingEarnings = 0.0;
+        foreach ($this->storeOrders($microstore)->cursor() as $order) {
+            $sales = $this->netStoreSales($order);
+            $grossSales += $sales;
+            $commission = round($sales * $commissionRate / 100, 2);
+            if ($this->isSettled($order)) {
+                $settledEarned += $commission;
+            } else {
+                $pendingEarnings += $commission;
+            }
+        }
+        $totalEarned = round($settledEarned + $pendingEarnings, 2);
 
         $withdrawnTotal = (float) MicrostoreWithdrawal::query()
             ->where('microstore_id', $microstore->id)
@@ -552,6 +498,31 @@ class MicrostoreDashboardController extends BaseController
         ];
     }
 
+    private function storeOrders(Microstore $microstore): Builder
+    {
+        $storeItems = fn ($items) => $items->where('microstore_id', $microstore->id);
+
+        return Order::query()
+            ->whereHas('items', $storeItems)
+            ->withSum(['items as store_subtotal' => $storeItems], 'line_total')
+            ->withExists(['shipment as delivery_confirmed' => fn ($shipment) => $shipment->where('status', 'delivered')->whereNotNull('delivered_at')])
+            ->where('status', '!=', 'cancelled')
+            ->where('payment_status', '!=', 'refunded');
+    }
+
+    private function netStoreSales(Order $order): float
+    {
+        $subtotal = (float) $order->subtotal;
+        $factor = $subtotal > 0 ? max(0, ($subtotal - (float) $order->discount_total) / $subtotal) : 0;
+
+        return round((float) $order->store_subtotal * $factor, 2);
+    }
+
+    private function isSettled(Order $order): bool
+    {
+        return $order->payment_status === 'paid' && $order->status === 'delivered' && $order->delivery_confirmed;
+    }
+
     private function ownedStoreOrFail(Request $request): Microstore
     {
         $user = $request->user('api');
@@ -563,4 +534,3 @@ class MicrostoreDashboardController extends BaseController
             ->firstOrFail();
     }
 }
-

@@ -226,7 +226,8 @@
                             "type": "string",
                             "enum": [
                                 "amazon",
-                                "ebay]"
+                                "ebay",
+                                "walmart]"
                             ]
                         }
                     },
@@ -24521,8 +24522,7 @@
                                         "type": "string",
                                         "enum": [
                                             "card",
-                                            "bank_transfer",
-                                            "cash_on_delivery]"
+                                            "bank_transfer"
                                         ]
                                     },
                                     "saved_card_id": {
@@ -28298,8 +28298,12 @@
                                         "enum": [
                                             "approved",
                                             "rejected",
-                                            "suspended]"
+                                            "suspended"
                                         ]
+                                    },
+                                    "social_review_confirmed": {
+                                        "description": "Required to approve a store application with submitted social profiles.",
+                                        "type": "boolean"
                                     },
                                     "moderation_notes": {
                                         "type": "string",
@@ -28757,53 +28761,14 @@
                 "tags": [
                     "Microstores - Creator Studio"
                 ],
-                "summary": "Create new creator microstore",
+                "summary": "Submit a Microstore application for admin review",
                 "operationId": "6f1e2ec6ebd3809b9f0f31dd868eda18",
                 "requestBody": {
                     "required": true,
                     "content": {
                         "application/json": {
                             "schema": {
-                                "required": [
-                                    "name"
-                                ],
-                                "properties": {
-                                    "name": {
-                                        "type": "string"
-                                    },
-                                    "slug": {
-                                        "type": "string",
-                                        "nullable": true
-                                    },
-                                    "tagline": {
-                                        "type": "string",
-                                        "nullable": true
-                                    },
-                                    "bio": {
-                                        "type": "string",
-                                        "nullable": true
-                                    },
-                                    "logo_url": {
-                                        "type": "string",
-                                        "nullable": true
-                                    },
-                                    "banner_url": {
-                                        "type": "string",
-                                        "nullable": true
-                                    },
-                                    "theme_color": {
-                                        "type": "string",
-                                        "nullable": true
-                                    },
-                                    "settings": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "string"
-                                        },
-                                        "nullable": true
-                                    }
-                                },
-                                "type": "object"
+                                "$ref": "#/components/schemas/StoreApplication"
                             }
                         }
                     }
@@ -30382,6 +30347,58 @@
                 ]
             }
         },
+        "/admin/sourcing/extension-review": {
+            "post": {
+                "tags": [
+                    "Admin Sourcing"
+                ],
+                "summary": "AI-enhance and calculate NGN pricing quote for a browser-extension product",
+                "operationId": "135d67629ef516c7da6cd3a60ddf7b02",
+                "responses": {
+                    "200": {
+                        "description": "Reviewed product with AI metadata and NGN quote",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/admin/sourcing/extension-import": {
+            "post": {
+                "tags": [
+                    "Admin Sourcing"
+                ],
+                "summary": "Import and optionally publish a browser-extension product with variants",
+                "operationId": "3136de3040c44b9778ddf333884315b7",
+                "responses": {
+                    "201": {
+                        "description": "Product imported",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
         "/admin/inventory": {
             "get": {
                 "tags": [
@@ -31858,6 +31875,388 @@
                 ]
             }
         },
+        "/microstores/{slug}/chat": {
+            "get": {
+                "tags": [
+                    "Microstore Chat"
+                ],
+                "summary": "Get or start customer chat with a microstore owner",
+                "description": "Customer: get or initialize chat thread with a store owner.",
+                "operationId": "edaffe9e4261b47c80277a62232f02ca",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Conversation retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/microstores/{slug}/chat/messages": {
+            "post": {
+                "tags": [
+                    "Microstore Chat"
+                ],
+                "summary": "Send message to microstore owner",
+                "description": "Customer: send a message to the store owner.",
+                "operationId": "28d3425081b72da093f20f0fe86d10e7",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Message sent",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/chats": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "List customer chat conversations for microstore owner",
+                "description": "Store owner: list all customer conversations for their store.",
+                "operationId": "3782474df9cab9aa949543d745d8fb89",
+                "responses": {
+                    "200": {
+                        "description": "Conversations retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/chats/{conversation}": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "Read a microstore customer conversation",
+                "description": "Store owner: read a customer conversation and mark customer messages as read.",
+                "operationId": "bd85d8dd490137c2ec97bae146c39089",
+                "parameters": [
+                    {
+                        "name": "conversation",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Conversation retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/chats/{conversation}/messages": {
+            "post": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "Reply to a microstore customer conversation",
+                "description": "Store owner: reply to a customer conversation.",
+                "operationId": "db2d32227cf8d1e66ce824c75f501c74",
+                "parameters": [
+                    {
+                        "name": "conversation",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Reply sent",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/orders": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "List microstore orders grouped/listed by product items",
+                "description": "Orders listed by products (product-first rows), NOT grouped by customer.",
+                "operationId": "34c44d66e6236123c653f0e3c18aebee",
+                "responses": {
+                    "200": {
+                        "description": "Product-first store orders",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/inventory": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "Get microstore curated product inventory",
+                "operationId": "19f01e8ecf5338014d8e77524940d763",
+                "responses": {
+                    "200": {
+                        "description": "Inventory retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/customers": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "List microstore customers",
+                "operationId": "c0150cc5c6f256d1341a7f83114dcc40",
+                "responses": {
+                    "200": {
+                        "description": "Customers retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/reviews": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "List reviews for microstore products",
+                "operationId": "0e9cb00da07b7f20ca8122dec8b6615b",
+                "responses": {
+                    "200": {
+                        "description": "Reviews retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/earnings": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "Get microstore commission earnings summary",
+                "operationId": "fc95d8da55fd7cc501383c739bdb8c58",
+                "responses": {
+                    "200": {
+                        "description": "Earnings retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/withdrawals": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "List microstore withdrawal requests",
+                "operationId": "7995de690970a12c7b9652132243d77c",
+                "responses": {
+                    "200": {
+                        "description": "Withdrawals retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            },
+            "post": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "Request a microstore payout withdrawal",
+                "operationId": "17433342b629293646649c4fe4f8d9bf",
+                "responses": {
+                    "201": {
+                        "description": "Withdrawal submitted",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-microstore/transactions": {
+            "get": {
+                "tags": [
+                    "My Microstore"
+                ],
+                "summary": "List microstore financial transactions",
+                "operationId": "d31d01d4725c2c08445df3655b165ea2",
+                "responses": {
+                    "200": {
+                        "description": "Transactions retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
         "/products": {
             "get": {
                 "tags": [
@@ -32511,10 +32910,831 @@
                     }
                 ]
             }
+        },
+        "/celebrity-stores": {
+            "get": {
+                "tags": [
+                    "Celebrity Stores"
+                ],
+                "summary": "List active celebrity stores",
+                "operationId": "934429b7713cfe2cc723ffc9044c1271",
+                "parameters": [
+                    {
+                        "name": "featured",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "name": "search",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "default": 16
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Paginated celebrity stores",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/celebrity-stores/{slug}": {
+            "get": {
+                "tags": [
+                    "Celebrity Stores"
+                ],
+                "summary": "Get public celebrity store by slug",
+                "operationId": "6d8850108a8eaa69e934b07177276e49",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Celebrity store details",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/celebrity-stores/{slug}/products": {
+            "get": {
+                "tags": [
+                    "Celebrity Stores"
+                ],
+                "summary": "List curated products in a celebrity store",
+                "operationId": "10c0000a64fa2e2d2735ed40a6d2c26b",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "default": 20
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Paginated celebrity store products",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/celebrity-stores/{slug}/clicks": {
+            "post": {
+                "tags": [
+                    "Celebrity Stores"
+                ],
+                "summary": "Track a celebrity store or product click",
+                "operationId": "3f76e64ed3cbed91dfb65b5f72235e48",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Click tracked",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/celebrity-stores/{slug}/chat": {
+            "get": {
+                "tags": [
+                    "Celebrity Store Chat"
+                ],
+                "summary": "Get or start customer chat with a celebrity store owner",
+                "operationId": "9fbc1f7f239c022e9f16fc96d9b2fe96",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Conversation retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/celebrity-stores/{slug}/chat/messages": {
+            "post": {
+                "tags": [
+                    "Celebrity Store Chat"
+                ],
+                "summary": "Send message to celebrity store owner",
+                "operationId": "c33bfcd3c68ef8824d5ede3d9a783994",
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Message sent",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Get authenticated owner celebrity store",
+                "operationId": "d5caa0ea8cade0f18e3250dfb9475aba",
+                "responses": {
+                    "200": {
+                        "description": "Owner celebrity store details",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            },
+            "post": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Submit a Celebrity Store application for admin review",
+                "operationId": "a0f3ec6539a5c9ffa782debc002a8405",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/StoreApplication"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Application pending review",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            },
+            "patch": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Update authenticated owner celebrity store",
+                "operationId": "f8d10621f6fd0d9e626a8d43f12a8126",
+                "responses": {
+                    "200": {
+                        "description": "Celebrity store updated",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/products": {
+            "post": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Add product to celebrity store",
+                "operationId": "7c94352fa02a38e2d5903b506dcf2ba9",
+                "responses": {
+                    "201": {
+                        "description": "Product added",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/products/{product}": {
+            "delete": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Remove curated product from celebrity store",
+                "operationId": "a136f3dda9a7b82b9d2024fc5187cc0d",
+                "parameters": [
+                    {
+                        "name": "product",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Product removed",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            },
+            "patch": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Update curated celebrity store product",
+                "operationId": "5359621cb22614e246d3591232cd2606",
+                "parameters": [
+                    {
+                        "name": "product",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Product updated",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/analytics": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Get celebrity store analytics, order status breakdown, and top performing products",
+                "operationId": "57a2dc4ee68847be4e36071d819a234b",
+                "responses": {
+                    "200": {
+                        "description": "Analytics retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/orders": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "List celebrity store orders listed by product items",
+                "operationId": "e86308d06fbd5346d3091adbe4e0adae",
+                "responses": {
+                    "200": {
+                        "description": "Product-first celebrity store orders",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/orders/bulk-status": {
+            "patch": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Order status is managed by Limitra fulfilment",
+                "operationId": "1bd269663ff061fa757b29e028eef311",
+                "responses": {
+                    "403": {
+                        "description": "Store owners cannot change fulfilment status"
+                    }
+                },
+                "deprecated": true,
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/inventory": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Get celebrity store curated product inventory",
+                "operationId": "eab8120d40fae284234d2c8516245f7f",
+                "responses": {
+                    "200": {
+                        "description": "Inventory retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/customers": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "List celebrity store customers",
+                "operationId": "0b48adcd11d697911b714972a62e2165",
+                "responses": {
+                    "200": {
+                        "description": "Customers retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/reviews": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "List reviews for celebrity store products",
+                "operationId": "19d00fca5f13d2aa9d218e590b9b7ea5",
+                "responses": {
+                    "200": {
+                        "description": "Reviews retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/earnings": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Get celebrity store commission earnings summary",
+                "operationId": "ee3c1a74d2bd033d41efdd809c3ccd4b",
+                "responses": {
+                    "200": {
+                        "description": "Earnings retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/withdrawals": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "List celebrity store withdrawal requests",
+                "operationId": "a9f29c07f64b24d11561d2c3f757f37f",
+                "responses": {
+                    "200": {
+                        "description": "Withdrawals retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            },
+            "post": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Request a celebrity store payout withdrawal",
+                "operationId": "3d62b66c0af31f26a0f400f068d27c40",
+                "responses": {
+                    "201": {
+                        "description": "Withdrawal submitted",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/transactions": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "List celebrity store financial transactions",
+                "operationId": "bb56b003fbdf2dadfe80ac7d7b4301bd",
+                "responses": {
+                    "200": {
+                        "description": "Transactions retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/chats": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "List customer chat conversations for celebrity store owner",
+                "operationId": "23d5fb3ac2372eb171888acd66d359a5",
+                "responses": {
+                    "200": {
+                        "description": "Conversations retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/chats/{conversation}": {
+            "get": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Read a celebrity store customer conversation",
+                "operationId": "e7dd42d05930b5f2f9e076024e720ff6",
+                "parameters": [
+                    {
+                        "name": "conversation",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Conversation retrieved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/my-celebrity-store/chats/{conversation}/messages": {
+            "post": {
+                "tags": [
+                    "My Celebrity Store"
+                ],
+                "summary": "Reply to a celebrity store customer conversation",
+                "operationId": "e785d5c5b600da186644ec5888975de1",
+                "parameters": [
+                    {
+                        "name": "conversation",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Reply sent",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SuccessResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ]
+            }
         }
     },
     "components": {
         "schemas": {
+            "StoreApplication": {
+                "required": [
+                    "name",
+                    "social_handles",
+                    "estimated_followers"
+                ],
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "maxLength": 150
+                    },
+                    "slug": {
+                        "type": "string",
+                        "maxLength": 100
+                    },
+                    "tagline": {
+                        "type": "string",
+                        "maxLength": 255
+                    },
+                    "bio": {
+                        "type": "string"
+                    },
+                    "logo_url": {
+                        "type": "string",
+                        "format": "uri",
+                        "maxLength": 500
+                    },
+                    "banner_url": {
+                        "type": "string",
+                        "format": "uri",
+                        "maxLength": 500
+                    },
+                    "theme_color": {
+                        "type": "string",
+                        "maxLength": 20
+                    },
+                    "settings": {
+                        "type": "object"
+                    },
+                    "social_handles": {
+                        "type": "array",
+                        "items": {
+                            "required": [
+                                "platform",
+                                "handle"
+                            ],
+                            "properties": {
+                                "platform": {
+                                    "type": "string",
+                                    "maxLength": 40
+                                },
+                                "handle": {
+                                    "type": "string",
+                                    "maxLength": 255
+                                }
+                            },
+                            "type": "object"
+                        },
+                        "maxItems": 20,
+                        "minItems": 1
+                    },
+                    "estimated_followers": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0
+                    }
+                },
+                "type": "object"
+            },
             "SuccessResponse": {
                 "properties": {
                     "success": {
@@ -32815,6 +34035,10 @@
             "description": "Admin - Commissions"
         },
         {
+            "name": "Admin Sourcing",
+            "description": "Admin Sourcing"
+        },
+        {
             "name": "Affiliate Portal",
             "description": "Affiliate Portal"
         },
@@ -32831,6 +34055,14 @@
             "description": "Favorites"
         },
         {
+            "name": "Microstore Chat",
+            "description": "Microstore Chat"
+        },
+        {
+            "name": "My Microstore",
+            "description": "My Microstore"
+        },
+        {
             "name": "Products",
             "description": "Products"
         },
@@ -32845,6 +34077,18 @@
         {
             "name": "Saved Cards",
             "description": "Saved Cards"
+        },
+        {
+            "name": "Celebrity Stores",
+            "description": "Celebrity Stores"
+        },
+        {
+            "name": "Celebrity Store Chat",
+            "description": "Celebrity Store Chat"
+        },
+        {
+            "name": "My Celebrity Store",
+            "description": "My Celebrity Store"
         }
     ]
 }

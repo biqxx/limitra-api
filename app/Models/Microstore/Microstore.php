@@ -13,6 +13,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Microstore extends Model
 {
+    public const SOCIAL_APPLICATION_FIELDS = ['social_handles', 'estimated_followers'];
+
+    protected $hidden = self::SOCIAL_APPLICATION_FIELDS;
+
     protected $fillable = [
         'user_id',
         'type',
@@ -33,6 +37,8 @@ class Microstore extends Model
         'orders_count',
         'total_revenue',
         'settings',
+        'social_handles',
+        'estimated_followers',
     ];
 
     protected function casts(): array
@@ -43,6 +49,8 @@ class Microstore extends Model
             'orders_count' => 'integer',
             'total_revenue' => 'decimal:2',
             'settings' => 'array',
+            'social_handles' => 'array',
+            'estimated_followers' => 'integer',
             'moderated_at' => 'datetime',
         ];
     }

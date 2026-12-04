@@ -21,6 +21,7 @@ class MicrostoreRegisteredNotification extends Notification implements ShouldQue
         private readonly string $storeName,
         private readonly string $storeSlug,
         private readonly bool $pendingApproval,
+        private readonly string $storeType = 'microstore',
     ) {}
 
     /** @return array<int, string> */
@@ -58,7 +59,7 @@ class MicrostoreRegisteredNotification extends Notification implements ShouldQue
             'action' => [
                 'type' => 'open_microstore',
                 'label' => 'Manage store',
-                'url' => rtrim((string) config('app.frontend_url'), '/').'/my-microstore',
+                'url' => $this->dashboardUrl(),
             ],
             'metadata' => [
                 'store_name' => $this->storeName,
@@ -66,6 +67,13 @@ class MicrostoreRegisteredNotification extends Notification implements ShouldQue
                 'pending_approval' => $this->pendingApproval,
             ],
         ];
+    }
+
+    private function dashboardUrl(): string
+    {
+        $path = ($this->storeType ?? 'microstore') === 'celebrity' ? '/celebrity-store/dashboard' : '/microstore/dashboard';
+
+        return rtrim((string) config('app.frontend_url'), '/').$path;
     }
 
     public function toMail(object $notifiable): MailMessage
@@ -80,10 +88,9 @@ class MicrostoreRegisteredNotification extends Notification implements ShouldQue
                 ->line('We will send you another email as soon as an administrator approves your store.');
         } else {
             $mail->line("Your store \"{$this->storeName}\" (/{$this->storeSlug}) has been created and is now active.")
-                ->action('Manage Your Store', rtrim((string) config('app.frontend_url'), '/').'/my-microstore');
+                ->action('Manage Your Store', $this->dashboardUrl());
         }
 
         return $mail;
     }
 }
-

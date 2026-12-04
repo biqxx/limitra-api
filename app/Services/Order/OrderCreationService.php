@@ -147,8 +147,10 @@ class OrderCreationService
                 ]);
                 $this->walletCheckout->debitForOrder($order, $quote);
 
+                $storeProducts = $microstore?->curatedProducts()->pluck('product_id')->map(fn ($id): int => (int) $id)->flip();
                 foreach ($quote->items as $quoteItem) {
                     $order->items()->create([
+                        'microstore_id' => $storeProducts?->has((int) $quoteItem->product_id) ? $microstore->id : null,
                         'product_id' => $quoteItem->product_id,
                         'variant_id' => $quoteItem->variant_id,
                         'product_name' => $quoteItem->product_name,
@@ -284,13 +286,18 @@ class OrderCreationService
             }
         }
 
-        $shipping = collect($this->delivery->options(
-            $cart,
-            $address->country,
-            $address->state,
-            $address->city,
-            $address->redstar_city_code,
-            $address->redstar_town_id,
+        if ($quote->shipping_snapshot['code'] === 'gig') {
+            foreach (['gig_station_id', 'gig_service_centre_id', 'latitude', 'longitude'] as $field) {
+                $saved = $quote->address_snapshot[$field] ?? null;
+                $current = $address->{$field};
+                if (($saved === null) !== ($current === null) || $saved != $current) {
+                    $this->invalidQuote('The GIG delivery location changed. Create a new quote.');
+                }
+            }
+        }
+
+        $shipping = collect($this->delivery->forAddress(
+            $cart, $address, $quote->shipping_snapshot['pickup_type'] ?? null, $quote->shipping_snapshot['code'],
         ))->firstWhere('code', $quote->shipping_snapshot['code']);
         if (! $shipping) {
             $this->invalidQuote('The selected delivery method is no longer available. Create a new quote.');

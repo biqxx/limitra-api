@@ -40,6 +40,8 @@ class OnboardingNotificationsTest extends TestCase
         $createResponse = $this->actingAs($user, 'api')
             ->postJson('/api/v1/my-microstore', [
                 'name' => 'Star Boutique',
+                'social_handles' => [['platform' => 'YouTube', 'handle' => '@stars']],
+                'estimated_followers' => 1000,
             ])
             ->assertCreated();
 
@@ -51,6 +53,7 @@ class OnboardingNotificationsTest extends TestCase
             ->postJson("/api/v1/admin/microstores/{$microstoreId}/moderate", [
                 'moderation_status' => 'approved',
                 'moderation_notes' => 'Welcome aboard!',
+                'social_review_confirmed' => true,
             ])
             ->assertOk();
 

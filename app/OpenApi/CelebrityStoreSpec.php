@@ -85,9 +85,10 @@ class CelebrityStoreSpec
     #[OA\Post(
         path: '/my-celebrity-store',
         tags: ['My Celebrity Store'],
-        summary: 'Create celebrity store and assign celebrity_store_owner role',
+        summary: 'Submit a Celebrity Store application for admin review',
+        requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(ref: '#/components/schemas/StoreApplication')),
         security: [['bearerAuth' => []]],
-        responses: [new OA\Response(response: 201, description: 'Celebrity store created', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse'))]
+        responses: [new OA\Response(response: 201, description: 'Application pending review', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse'))]
     )]
     public function ownerStore(): void {}
 
@@ -150,9 +151,10 @@ class CelebrityStoreSpec
     #[OA\Patch(
         path: '/my-celebrity-store/orders/bulk-status',
         tags: ['My Celebrity Store'],
-        summary: 'Bulk update status for celebrity store orders',
+        summary: 'Order status is managed by Limitra fulfilment',
         security: [['bearerAuth' => []]],
-        responses: [new OA\Response(response: 200, description: 'Orders updated', content: new OA\JsonContent(ref: '#/components/schemas/SuccessResponse'))]
+        responses: [new OA\Response(response: 403, description: 'Store owners cannot change fulfilment status')],
+        deprecated: true,
     )]
     public function ownerBulkOrderStatus(): void {}
 
@@ -248,3 +250,4 @@ class CelebrityStoreSpec
     )]
     public function ownerChatReply(): void {}
 }
+

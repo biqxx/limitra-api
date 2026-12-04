@@ -7,11 +7,9 @@ use App\Models\Microstore\Microstore;
 use App\Models\Order\Order;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
-use App\Models\Settings\BusinessSetting;
 use App\Models\User;
 use App\Services\Microstore\MicrostoreAttributionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
 class MicrostoreDomainTest extends TestCase
@@ -67,6 +65,8 @@ class MicrostoreDomainTest extends TestCase
         $createRes = $this->actingAs($this->creator, 'api')
             ->postJson('/api/v1/my-microstore', [
                 'name' => 'Alex Fashion Boutique',
+                'social_handles' => [['platform' => 'Instagram', 'handle' => '@alex']],
+                'estimated_followers' => 1200,
                 'slug' => 'alex-boutique',
                 'tagline' => 'Curated modern fashion for everyday style',
                 'bio' => 'Fashion influencer based in Lagos and London.',
@@ -76,7 +76,7 @@ class MicrostoreDomainTest extends TestCase
         $createRes->assertCreated()
             ->assertJsonPath('data.name', 'Alex Fashion Boutique')
             ->assertJsonPath('data.slug', 'alex-boutique')
-            ->assertJsonPath('data.status', 'active');
+            ->assertJsonPath('data.status', 'pending_review');
 
         $microstoreId = $createRes->json('data.id');
 
@@ -84,6 +84,8 @@ class MicrostoreDomainTest extends TestCase
         $duplicateRes = $this->actingAs($this->creator, 'api')
             ->postJson('/api/v1/my-microstore', [
                 'name' => 'Another Store',
+                'social_handles' => [['platform' => 'Instagram', 'handle' => '@alex']],
+                'estimated_followers' => 1200,
             ]);
         $duplicateRes->assertStatus(422);
 
@@ -332,16 +334,13 @@ class MicrostoreDomainTest extends TestCase
             ->assertJsonPath('data.name', 'Flagged Store');
     }
 
-    public function test_public_store_hides_inactive_curated_products_and_supports_moderation_setting(): void
+    public function test_public_store_hides_inactive_curated_products_after_approval(): void
     {
-        BusinessSetting::query()->where('key', 'microstores.require_moderation')->update([
-            'value' => true,
-        ]);
-        Cache::forget('business_settings.values.v1');
-
         $pendingStoreRes = $this->actingAs($this->creator, 'api')
             ->postJson('/api/v1/my-microstore', [
                 'name' => 'Celebrity Pending Store',
+                'social_handles' => [['platform' => 'TikTok', 'handle' => '@creator']],
+                'estimated_followers' => 0,
                 'slug' => 'celebrity-pending-store',
             ]);
 
@@ -358,6 +357,7 @@ class MicrostoreDomainTest extends TestCase
         $this->actingAs($this->admin, 'api')
             ->postJson("/api/v1/admin/microstores/{$microstoreId}/moderate", [
                 'moderation_status' => 'approved',
+                'social_review_confirmed' => true,
             ])->assertOk();
 
         // Add active products, then archive product2

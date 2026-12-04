@@ -15,6 +15,7 @@ use App\Models\Product\Product;
 use App\Models\Settings\BusinessSetting;
 use App\Models\User;
 use App\Services\Cart\CartService;
+use App\Services\Logistics\GigLogisticsService;
 use App\Services\Logistics\RedStarService;
 use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Order\InventoryReservationService;
@@ -91,13 +92,13 @@ class OrderCreationTest extends TestCase
     }
 
     #[DataProvider('microstoreSources')]
-    public function test_curated_store_source_puts_checkout_order_in_the_owner_dashboard(bool $guestClick): void
+    public function test_curated_store_source_puts_checkout_order_in_the_owner_dashboard(bool $guestClick, string $type): void
     {
         [$buyer, $cart, $product, $address] = $this->checkoutContext();
         $owner = $this->user('creator@example.com');
         $store = Microstore::create([
             'user_id' => $owner->id,
-            'type' => 'microstore',
+            'type' => $type,
             'slug' => 'curated-store',
             'name' => 'Curated store',
             'status' => 'active',
@@ -108,10 +109,19 @@ class OrderCreationTest extends TestCase
         $store->products()->attach($product->id);
         $this->assertNull($service->resolveForOrder($owner->id, ['microstore_slug' => $store->slug], [$product->id]));
 
+        $unrelated = $product->replicate();
+        $unrelated->name = 'Unrelated product';
+        $unrelated->slug = 'unrelated-product';
+        $unrelated->sku = 'UNRELATED-001';
+        $unrelated->save();
+        app(CartService::class)->add($cart, $unrelated, null, [], 1);
+
+        $prefix = $type === 'celebrity' ? 'my-celebrity-store' : 'my-microstore';
+        $public = $type === 'celebrity' ? 'celebrity-stores' : 'microstores';
         $source = ['microstore_slug' => $store->slug];
         if ($guestClick) {
             $sessionId = (string) Str::uuid();
-            $this->postJson('/api/v1/microstores/curated-store/clicks', [
+            $this->postJson("/api/v1/{$public}/curated-store/clicks", [
                 'product_id' => $product->id,
                 'session_id' => $sessionId,
             ])->assertOk();
@@ -129,18 +139,90 @@ class OrderCreationTest extends TestCase
             ->assertJsonPath('data.microstore_id', $store->id)
             ->json('data.id');
 
-        $this->actingAs($owner, 'api')->getJson('/api/v1/my-microstore/orders')
+        $store->products()->detach($product->id);
+        $this->actingAs($owner, 'api')->getJson("/api/v1/{$prefix}/orders")
             ->assertOk()
             ->assertJsonPath('data.items.0.order_id', $orderId)
-            ->assertJsonPath('data.items.0.product_id', $product->id);
+            ->assertJsonPath('data.items.0.product_id', $product->id)
+            ->assertJsonCount(1, 'data.items');
+        $this->patchJson("/api/v1/{$prefix}/orders/bulk-status", ['order_ids' => [$orderId], 'status' => 'delivered'])->assertForbidden();
+        $this->assertDatabaseHas('orders', ['id' => $orderId, 'status' => 'pending_payment', 'payment_status' => 'pending']);
+
+        // An order marked delivered by old code without payment and a real shipment earns no withdrawal balance.
+        $order = Order::findOrFail($orderId);
+        $order->update(['status' => 'delivered']);
+        $this->getJson("/api/v1/{$prefix}/earnings")->assertOk()
+            ->assertJsonPath('data.gross_sales', 100000)->assertJsonPath('data.available_balance', 0);
+        $withdrawal = [
+            'amount' => 100,
+            'payout_details' => ['bank_name' => 'Test Bank', 'account_number' => '1111111111', 'account_name' => 'Store Owner'],
+        ];
+        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertUnprocessable();
+
+        $order->update(['payment_status' => 'paid']);
+        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertUnprocessable();
+        $order->shipment()->create([
+            'courier' => 'fixture', 'tracking_number' => 'FIXTURE-1', 'status' => 'delivered',
+            'shipped_at' => now(), 'delivered_at' => now(),
+        ]);
+        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertCreated();
+
+        $store->update(['moderation_status' => 'suspended']);
+        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertForbidden();
     }
 
     public static function microstoreSources(): array
     {
         return [
-            'explicit storefront' => [false],
-            'guest click before login' => [true],
+            'explicit Microstore' => [false, 'microstore'],
+            'guest Celebrity Store click before login' => [true, 'celebrity'],
         ];
+    }
+
+    public function test_gig_pickup_quote_is_revalidated_with_the_same_location_and_mode(): void
+    {
+        [$buyer, $cart, , $address] = $this->checkoutContext();
+        $address->update([
+            'redstar_city_code' => null, 'redstar_town_id' => null,
+            'gig_station_id' => 14, 'gig_service_centre_id' => 37,
+            'latitude' => 6.52, 'longitude' => 3.36,
+        ]);
+
+        $gig = $this->mock(GigLogisticsService::class);
+        $gig->shouldReceive('calculateDeliveryFee')
+            ->twice()->with(14, 37, 1.0, GigLogisticsService::PICKUP_SERVICE_CENTRE, 6.52, 3.36)
+            ->andReturn(['fee' => 2500]);
+        $gig->shouldReceive('calculateDeliveryFee')
+            ->once()->with(15, 38, 1.0, GigLogisticsService::PICKUP_SERVICE_CENTRE, 6.53, 3.37)
+            ->andReturn(['fee' => 2500]);
+
+        $quote = $this->actingAs($buyer, 'api')->postJson('/api/v1/checkout/quote', [
+            'cart_id' => $cart->id,
+            'address_id' => $address->id,
+            'delivery_method' => 'gig',
+            'pickup_type' => GigLogisticsService::PICKUP_SERVICE_CENTRE,
+            'payment_method' => 'card',
+        ])->assertCreated();
+
+        $order = $this->postJson('/api/v1/orders', [
+            'quote_id' => $quote->json('data.quote_id'),
+            'payment_method' => 'card',
+            'contact_email' => $buyer->email,
+        ], ['Idempotency-Key' => 'gig-pickup-order'])
+            ->assertCreated()
+            ->assertJsonPath('data.delivery_method', 'gig')
+            ->assertJsonPath('data.shipping_address.gig_station_id', 14)
+            ->assertJsonPath('data.shipping_address.gig_service_centre_id', 37);
+
+        $updatedAddress = $address->replicate()->fill([
+            'is_default' => false, 'gig_station_id' => 15, 'gig_service_centre_id' => 38,
+            'latitude' => 6.53, 'longitude' => 3.37,
+        ]);
+        $updatedAddress->save();
+        $this->patchJson('/api/v1/orders/'.$order->json('data.id').'/delivery-address', ['address_id' => $updatedAddress->id])
+            ->assertOk()
+            ->assertJsonPath('data.shipping_address.gig_station_id', 15)
+            ->assertJsonPath('data.shipping_address.gig_service_centre_id', 38);
     }
 
     public function test_cash_on_delivery_is_rejected_at_checkout_and_order_creation(): void

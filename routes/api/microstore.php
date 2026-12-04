@@ -49,6 +49,7 @@ Route::middleware(['auth:api', 'active.session'])
         Route::get('/', [MicrostoreOwnerController::class, 'show'])->defaults('storeType', 'microstore')->name('show');
         Route::post('/', [MicrostoreOwnerController::class, 'store'])->defaults('storeType', 'microstore')->name('store');
         Route::patch('/', [MicrostoreOwnerController::class, 'update'])->defaults('storeType', 'microstore')->name('update');
+        Route::patch('application', [MicrostoreOwnerController::class, 'resubmitApplication'])->defaults('storeType', 'microstore')->name('application.resubmit');
         Route::post('products', [MicrostoreOwnerController::class, 'addProduct'])->defaults('storeType', 'microstore')->name('products.add');
         Route::patch('products/{product}', [MicrostoreOwnerController::class, 'updateProduct'])->defaults('storeType', 'microstore')->name('products.update');
         Route::delete('products/{product}', [MicrostoreOwnerController::class, 'removeProduct'])->defaults('storeType', 'microstore')->name('products.remove');
@@ -77,6 +78,7 @@ Route::middleware(['auth:api', 'active.session'])
         Route::get('/', [MicrostoreOwnerController::class, 'show'])->defaults('storeType', 'celebrity')->name('show');
         Route::post('/', [MicrostoreOwnerController::class, 'store'])->defaults('storeType', 'celebrity')->name('store');
         Route::patch('/', [MicrostoreOwnerController::class, 'update'])->defaults('storeType', 'celebrity')->name('update');
+        Route::patch('application', [MicrostoreOwnerController::class, 'resubmitApplication'])->defaults('storeType', 'celebrity')->name('application.resubmit');
         Route::post('products', [MicrostoreOwnerController::class, 'addProduct'])->defaults('storeType', 'celebrity')->name('products.add');
         Route::patch('products/{product}', [MicrostoreOwnerController::class, 'updateProduct'])->defaults('storeType', 'celebrity')->name('products.update');
         Route::delete('products/{product}', [MicrostoreOwnerController::class, 'removeProduct'])->defaults('storeType', 'celebrity')->name('products.remove');

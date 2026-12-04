@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class MicrostoreAdminController extends BaseController
 {
@@ -49,7 +50,7 @@ class MicrostoreAdminController extends BaseController
         $paginator = $query->paginate($request->integer('per_page', 20));
 
         return $this->success([
-            'items' => $paginator->items(),
+            'items' => $paginator->getCollection()->each(fn (Microstore $store) => $store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS)),
             'pagination' => [
                 'current_page' => $paginator->currentPage(),
                 'per_page' => $paginator->perPage(),
@@ -155,7 +156,7 @@ class MicrostoreAdminController extends BaseController
             'user:id,username,email',
             'moderatedBy:id,username,email',
             'curatedProducts.product',
-        ]));
+        ])->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS));
     }
 
     public function update(Request $request, Microstore $microstore): JsonResponse
@@ -193,7 +194,15 @@ class MicrostoreAdminController extends BaseController
         $validated = $request->validate([
             'moderation_status' => ['required', 'string', 'in:approved,rejected,suspended'],
             'moderation_notes' => ['nullable', 'string', 'max:1000'],
+            'social_review_confirmed' => ['sometimes', 'accepted'],
         ]);
+
+        if ($validated['moderation_status'] === 'approved' && $microstore->moderation_status !== 'approved'
+            && $microstore->social_handles && ! $request->boolean('social_review_confirmed')) {
+            throw ValidationException::withMessages([
+                'social_review_confirmed' => ['Confirm that you reviewed the submitted social handles and estimated followers.'],
+            ]);
+        }
 
         $admin = $request->user('api');
         $status = match ($validated['moderation_status']) {
@@ -228,6 +237,7 @@ class MicrostoreAdminController extends BaseController
             metadata: [
                 'microstore_id' => $microstore->id,
                 'notes' => $validated['moderation_notes'] ?? null,
+                'social_review_confirmed' => $request->boolean('social_review_confirmed'),
             ],
         );
 
@@ -236,6 +246,7 @@ class MicrostoreAdminController extends BaseController
             $microstore->slug,
             $validated['moderation_status'],
             $validated['moderation_notes'] ?? null,
+            $microstore->type,
         ));
 
         return $this->success($microstore->fresh(), 'Microstore moderation status updated.');

@@ -116,15 +116,6 @@ class MicrostoreAttributionService
                 ->where('status', 'active')
                 ->where('moderation_status', 'approved')
                 ->first();
-        } else {
-            $microstore = $this->resolveForOrder(
-                (int) $order->user_id,
-                [],
-                $order->items->pluck('product_id')->all(),
-            );
-            if ($microstore) {
-                $order->update(['microstore_id' => $microstore->id]);
-            }
         }
 
         if (! $microstore || (int) $microstore->user_id === (int) $order->user_id) {
@@ -150,21 +141,16 @@ class MicrostoreAttributionService
                 return;
             }
 
-            $curatedProductIds = MicrostoreProduct::query()
-                ->where('microstore_id', $lockedStore->id)
-                ->pluck('product_id')
-                ->map(fn ($id): int => (int) $id)
-                ->all();
+            $matchingItems = $order->items()->where('microstore_id', $lockedStore->id)->get();
+            if ($matchingItems->isEmpty() && ! $order->checkout_quote_id) {
+                $productIds = MicrostoreProduct::query()->where('microstore_id', $lockedStore->id)
+                    ->where('created_at', '<=', $order->created_at)->pluck('product_id');
+                $order->items()->whereNull('microstore_id')->whereIn('product_id', $productIds)
+                    ->update(['microstore_id' => $lockedStore->id]);
+                $matchingItems = $order->items()->where('microstore_id', $lockedStore->id)->get();
+            }
 
-            $matchingItems = $curatedProductIds === []
-                ? collect()
-                : $order->items->filter(
-                    fn ($item): bool => in_array((int) $item->product_id, $curatedProductIds, true),
-                );
-
-            $attributedRevenue = $matchingItems->isNotEmpty()
-                ? (float) $matchingItems->sum(fn ($item): float => (float) ($item->line_total ?? ((float) $item->price_at_purchase * (int) $item->quantity)))
-                : (float) $order->subtotal;
+            $attributedRevenue = (float) $matchingItems->sum('line_total');
 
             $attributedRevenue = round(max(0.0, $attributedRevenue), 2);
             if ($attributedRevenue <= 0.0) {
@@ -196,7 +182,9 @@ class MicrostoreAttributionService
                 ->first();
 
             if ($creatorAffiliate) {
-                $this->affiliates->recordSales($order, $creatorAffiliate->code);
+                $attributedOrder = clone $order;
+                $attributedOrder->setRelation('items', $matchingItems);
+                $this->affiliates->recordSales($attributedOrder, $creatorAffiliate->code);
             }
         });
     }

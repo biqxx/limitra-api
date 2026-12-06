@@ -17,6 +17,7 @@ class MicrostoreWithdrawal extends Model
         'payout_method',
         'payout_details',
         'reference',
+        'payout_reference',
         'notes',
         'processed_at',
     ];

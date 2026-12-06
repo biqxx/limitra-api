@@ -9,6 +9,7 @@ use App\Models\Microstore\MicrostoreProduct;
 use App\Models\Order\Order;
 use App\Services\AffiliateService;
 use App\Services\Settings\BusinessSettingsService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 class MicrostoreAttributionService
@@ -61,13 +62,18 @@ class MicrostoreAttributionService
             }
         }
 
+        return $this->recentClicks($userId, $normalizedProductIds, $sessionId)->first()?->microstore;
+    }
+
+    private function recentClicks(int $userId, array $productIds, ?string $sessionId): Builder
+    {
         $windowDays = (int) $this->settings->value('microstores.attribution_window_days', 30);
         $cutoff = now()->subDays(max(1, $windowDays));
 
-        $clickEvent = MicrostoreEvent::query()
+        return MicrostoreEvent::query()
             ->with('microstore')
             ->where('event_type', 'product_click')
-            ->whereIn('product_id', $normalizedProductIds)
+            ->whereIn('product_id', $productIds)
             ->where('created_at', '>=', $cutoff)
             ->where(function ($query) use ($userId, $sessionId): void {
                 $query->where('user_id', $userId);
@@ -85,10 +91,54 @@ class MicrostoreAttributionService
                     ->whereColumn('microstore_products.microstore_id', 'microstore_events.microstore_id')
                     ->whereColumn('microstore_products.product_id', 'microstore_events.product_id');
             })
-            ->latest('id')
-            ->first();
+            ->latest('id');
+    }
 
-        return $clickEvent?->microstore;
+    /** @return array<int, Microstore> */
+    public function resolveForProducts(int $userId, array $data, iterable $productIds, ?string $sessionId = null): array
+    {
+        $ids = collect($productIds)->map(fn ($id): int => (int) $id)->filter()->unique()->values();
+        if ($ids->isEmpty()) {
+            return [];
+        }
+
+        $sources = collect($data['microstore_sources'] ?? [])->pluck('slug', 'product_id')->only($ids->all());
+        $legacyId = $data['microstore_id'] ?? null;
+        $legacySlug = $data['microstore_slug'] ?? null;
+        $explicitStores = collect();
+        if ($sources->isNotEmpty() || $legacyId || $legacySlug) {
+            $explicitStores = Microstore::query()->where('status', 'active')->where('moderation_status', 'approved')
+                ->where('user_id', '!=', $userId)
+                ->where(fn ($query) => $query->whereIn('slug', $sources->values()->push($legacySlug)->filter())
+                    ->when($legacyId, fn ($q) => $q->orWhere('id', $legacyId)))
+                ->with(['curatedProducts' => fn ($query) => $query->whereIn('product_id', $ids)])
+                ->get();
+        }
+
+        $stores = [];
+        foreach ($ids as $productId) {
+            $candidates = $sources->has($productId)
+                ? [$explicitStores->firstWhere('slug', $sources[$productId])]
+                : [$legacyId ? $explicitStores->firstWhere('id', $legacyId) : null,
+                    $legacySlug ? $explicitStores->firstWhere('slug', $legacySlug) : null];
+            foreach ($candidates as $candidate) {
+                if ($candidate?->curatedProducts->contains('product_id', $productId)) {
+                    $stores[$productId] = $candidate;
+                    break;
+                }
+            }
+        }
+
+        $remaining = $ids->diff(array_keys($stores))->values()->all();
+        if ($remaining !== []) {
+            foreach ($this->recentClicks($userId, $remaining, $sessionId)->get()->unique('product_id') as $click) {
+                if ($click->microstore) {
+                    $stores[$click->product_id] = $click->microstore;
+                }
+            }
+        }
+
+        return $stores;
     }
 
     /**
@@ -97,8 +147,24 @@ class MicrostoreAttributionService
      */
     public function recordOrder(Order $order): void
     {
+        DB::transaction(function () use ($order): void {
+            Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $storeIds = $order->items()->whereNotNull('microstore_id')->distinct()->pluck('microstore_id');
+            if ($storeIds->isEmpty() && $order->microstore_id) {
+                $storeIds->push($order->microstore_id);
+            }
+
+            foreach ($storeIds->sort() as $storeId) {
+                $this->recordStoreOrder($order, (int) $storeId);
+            }
+        });
+    }
+
+    private function recordStoreOrder(Order $order, int $storeId): void
+    {
         if (MicrostoreEvent::query()
             ->where('order_id', $order->id)
+            ->where('microstore_id', $storeId)
             ->where('event_type', 'order_conversion')
             ->exists()) {
             return;
@@ -110,9 +176,9 @@ class MicrostoreAttributionService
         }
 
         $microstore = null;
-        if ($order->microstore_id) {
+        if ($storeId) {
             $microstore = Microstore::query()
-                ->whereKey($order->microstore_id)
+                ->whereKey($storeId)
                 ->where('status', 'active')
                 ->where('moderation_status', 'approved')
                 ->first();
@@ -122,9 +188,10 @@ class MicrostoreAttributionService
             return;
         }
 
-        DB::transaction(function () use ($order, $microstore): void {
+        DB::transaction(function () use ($order, $microstore, $storeId): void {
             if (MicrostoreEvent::query()
                 ->where('order_id', $order->id)
+                ->where('microstore_id', $storeId)
                 ->where('event_type', 'order_conversion')
                 ->lockForUpdate()
                 ->exists()) {
@@ -184,9 +251,24 @@ class MicrostoreAttributionService
             if ($creatorAffiliate) {
                 $attributedOrder = clone $order;
                 $attributedOrder->setRelation('items', $matchingItems);
-                $this->affiliates->recordSales($attributedOrder, $creatorAffiliate->code);
+                $this->affiliates->recordSales($attributedOrder, $creatorAffiliate->code, scopeToItems: true);
             }
         });
+    }
+
+    public function processedLineRefunds(): \Illuminate\Database\Query\Builder
+    {
+        $refunds = DB::table('refunds')->where('status', 'processed')->whereNotNull('return_request_id')
+            ->selectRaw('return_request_id, SUM(amount) as refunded')->groupBy('return_request_id');
+        $approvals = DB::table('return_items')->where('approved_amount', '>', 0)
+            ->selectRaw('return_request_id, SUM(approved_amount) as approved')->groupBy('return_request_id');
+
+        return DB::table('return_items')
+            ->joinSub($refunds, 'processed_refunds', 'processed_refunds.return_request_id', '=', 'return_items.return_request_id')
+            ->joinSub($approvals, 'approved_returns', 'approved_returns.return_request_id', '=', 'return_items.return_request_id')
+            ->where('return_items.approved_amount', '>', 0)
+            ->selectRaw('order_item_id, SUM(1.0 * return_items.approved_amount * processed_refunds.refunded / approved_returns.approved) as amount')
+            ->groupBy('order_item_id');
     }
 
     /**
@@ -194,8 +276,21 @@ class MicrostoreAttributionService
      */
     public function reverseOrder(Order $order, string $reason): void
     {
+        DB::transaction(function () use ($order, $reason): void {
+            Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $storeIds = MicrostoreEvent::query()->where('order_id', $order->id)
+                ->where('event_type', 'order_conversion')->orderBy('microstore_id')->pluck('microstore_id');
+            foreach ($storeIds->unique() as $storeId) {
+                $this->reverseStoreOrder($order, (int) $storeId, $reason);
+            }
+        });
+    }
+
+    private function reverseStoreOrder(Order $order, int $storeId, string $reason): void
+    {
         $conversionEvent = MicrostoreEvent::query()
             ->where('order_id', $order->id)
+            ->where('microstore_id', $storeId)
             ->where('event_type', 'order_conversion')
             ->first();
 
@@ -205,14 +300,16 @@ class MicrostoreAttributionService
 
         if (MicrostoreEvent::query()
             ->where('order_id', $order->id)
+            ->where('microstore_id', $storeId)
             ->where('event_type', 'order_reversal')
             ->exists()) {
             return;
         }
 
-        DB::transaction(function () use ($order, $conversionEvent, $reason): void {
+        DB::transaction(function () use ($order, $conversionEvent, $storeId, $reason): void {
             if (MicrostoreEvent::query()
                 ->where('order_id', $order->id)
+                ->where('microstore_id', $storeId)
                 ->where('event_type', 'order_reversal')
                 ->lockForUpdate()
                 ->exists()) {

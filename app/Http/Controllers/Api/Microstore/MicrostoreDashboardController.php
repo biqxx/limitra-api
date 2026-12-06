@@ -9,6 +9,7 @@ use App\Models\Microstore\MicrostoreWithdrawal;
 use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
 use App\Models\Product\Review;
+use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Settings\BusinessSettingsService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +22,7 @@ class MicrostoreDashboardController extends BaseController
 {
     public function __construct(
         private readonly BusinessSettingsService $settings,
+        private readonly MicrostoreAttributionService $attribution,
     ) {}
 
     /**
@@ -361,7 +363,7 @@ class MicrostoreDashboardController extends BaseController
         $validated = $request->validate([
             'amount' => ['required', 'numeric', 'min:100'],
             'payout_method' => ['nullable', 'string', 'max:50'],
-            'payout_details' => ['required', 'array'],
+            'payout_details' => ['required', 'array:bank_name,account_number,account_name'],
             'payout_details.bank_name' => ['required', 'string', 'max:120'],
             'payout_details.account_number' => ['required', 'string', 'max:40'],
             'payout_details.account_name' => ['required', 'string', 'max:150'],
@@ -502,7 +504,15 @@ class MicrostoreDashboardController extends BaseController
     {
         $storeItems = fn ($items) => $items->where('microstore_id', $microstore->id);
 
+        $storeRefunds = DB::query()->fromSub($this->attribution->processedLineRefunds(), 'line_refunds')
+            ->join('order_items', 'order_items.id', '=', 'line_refunds.order_item_id')
+            ->whereColumn('order_items.order_id', 'orders.id')
+            ->where('order_items.microstore_id', $microstore->id)
+            ->selectRaw('SUM(line_refunds.amount)');
+
         return Order::query()
+            ->select('orders.*')
+            ->addSelect(['store_refunds' => $storeRefunds])
             ->whereHas('items', $storeItems)
             ->withSum(['items as store_subtotal' => $storeItems], 'line_total')
             ->withExists(['shipment as delivery_confirmed' => fn ($shipment) => $shipment->where('status', 'delivered')->whereNotNull('delivered_at')])
@@ -515,12 +525,12 @@ class MicrostoreDashboardController extends BaseController
         $subtotal = (float) $order->subtotal;
         $factor = $subtotal > 0 ? max(0, ($subtotal - (float) $order->discount_total) / $subtotal) : 0;
 
-        return round((float) $order->store_subtotal * $factor, 2);
+        return round(max(0, (float) $order->store_subtotal * $factor - (float) $order->store_refunds), 2);
     }
 
     private function isSettled(Order $order): bool
     {
-        return $order->payment_status === 'paid' && $order->status === 'delivered' && $order->delivery_confirmed;
+        return in_array($order->payment_status, ['paid', 'partially_refunded'], true) && $order->status === 'delivered' && $order->delivery_confirmed;
     }
 
     private function ownedStoreOrFail(Request $request): Microstore

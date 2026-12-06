@@ -49,7 +49,7 @@ class RefundSettlementService
             $transaction = $providerData['transaction'] ?? null;
             $providerReference = $providerData['refund_reference'] ?? $providerData['reference'] ?? null;
             $nextReconciliationAt = null;
-            if ($refund->source === 'late_payment' && in_array($status, ['pending', 'processing'], true)) {
+            if ($refund->source === LatePaymentRefundService::SOURCE && in_array($status, ['pending', 'processing'], true)) {
                 $setting = $refund->reconciliation_attempts === 0
                     ? 'payments.refund_reconciliation_delay_minutes'
                     : 'payments.refund_reconciliation_interval_minutes';
@@ -121,7 +121,7 @@ class RefundSettlementService
                     ]);
                 }
 
-                if ($refund->source === 'late_payment') {
+                if ($refund->source === LatePaymentRefundService::SOURCE) {
                     $order->update([
                         'cancellation_code' => InventoryReservationService::LATE_PAYMENT_REFUNDED_CANCELLATION_CODE,
                         'cancellation_reason' => 'Payment succeeded after inventory expired and was automatically refunded.',
@@ -135,7 +135,7 @@ class RefundSettlementService
 
                     $this->notifications->queueProcessed($refund);
                 }
-            } elseif ($refund->source === 'late_payment' && in_array($status, ['failed', 'needs_attention'], true)) {
+            } elseif ($refund->source === LatePaymentRefundService::SOURCE && in_array($status, ['failed', 'needs_attention'], true)) {
                 $this->notifications->queueAttention($refund);
             }
 

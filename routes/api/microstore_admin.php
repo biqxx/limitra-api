@@ -17,6 +17,8 @@ Route::middleware(['auth:api', 'active.session', 'permission:microstores.manage'
     ->name('admin.microstores.')
     ->group(function (): void {
         Route::post('/', [MicrostoreAdminController::class, 'store'])->defaults('storeType', 'microstore')->name('store');
+        Route::get('payouts/withdrawals', [MicrostoreAdminController::class, 'withdrawals'])->defaults('storeType', 'microstore')->name('withdrawals');
+        Route::patch('payouts/withdrawals/{withdrawal}', [MicrostoreAdminController::class, 'updateWithdrawal'])->defaults('storeType', 'microstore')->name('withdrawals.update');
         Route::patch('{microstore}', [MicrostoreAdminController::class, 'update'])->defaults('storeType', 'microstore')->name('update');
         Route::post('{microstore}/moderate', [MicrostoreAdminController::class, 'moderate'])->defaults('storeType', 'microstore')->name('moderate');
         Route::patch('{microstore}/feature', [MicrostoreAdminController::class, 'toggleFeatured'])->defaults('storeType', 'microstore')->name('feature');
@@ -36,6 +38,8 @@ Route::middleware(['auth:api', 'active.session', 'permission:celebrity_stores.ma
     ->name('admin.celebrity-stores.')
     ->group(function (): void {
         Route::post('/', [MicrostoreAdminController::class, 'store'])->defaults('storeType', 'celebrity')->name('store');
+        Route::get('payouts/withdrawals', [MicrostoreAdminController::class, 'withdrawals'])->defaults('storeType', 'celebrity')->name('withdrawals');
+        Route::patch('payouts/withdrawals/{withdrawal}', [MicrostoreAdminController::class, 'updateWithdrawal'])->defaults('storeType', 'celebrity')->name('withdrawals.update');
         Route::patch('{microstore}', [MicrostoreAdminController::class, 'update'])->defaults('storeType', 'celebrity')->name('update');
         Route::post('{microstore}/moderate', [MicrostoreAdminController::class, 'moderate'])->defaults('storeType', 'celebrity')->name('moderate');
         Route::patch('{microstore}/feature', [MicrostoreAdminController::class, 'toggleFeatured'])->defaults('storeType', 'celebrity')->name('feature');

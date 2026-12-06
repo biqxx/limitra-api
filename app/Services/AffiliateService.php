@@ -17,9 +17,9 @@ class AffiliateService
      * Record affiliate sales, commissions, ledger entries, and link conversion
      * using deterministic precedence: Promo Code > Tracked Link/Cookie > Referral.
      */
-    public function recordSales(Order $order, ?string $affiliateCode = null, ?string $cookieToken = null): void
+    public function recordSales(Order $order, ?string $affiliateCode = null, ?string $cookieToken = null, bool $scopeToItems = false): void
     {
-        $this->attributionService->attributeConversion($order, $affiliateCode, $cookieToken);
+        $this->attributionService->attributeConversion($order, $affiliateCode, $cookieToken, $scopeToItems);
     }
 
     /**

@@ -10,9 +10,11 @@ use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
 use App\Models\User;
 use App\Notifications\Microstore\MicrostoreRegisteredNotification;
+use App\Services\Microstore\MicrostoreAttributionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use OpenApi\Attributes as OA;
@@ -138,9 +140,28 @@ class MicrostoreOwnerController extends BaseController
             'banner_url' => ['nullable', 'url', 'max:500'],
             'theme_color' => ['nullable', 'string', 'max:20'],
             'settings' => ['nullable', 'array'],
+            'logo' => ['sometimes', 'required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            'banner' => ['sometimes', 'required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
         ]);
 
-        $microstore->update($validated);
+        $paths = [];
+        $disk = Storage::disk('public');
+        try {
+            foreach (['logo', 'banner'] as $field) {
+                if (isset($validated[$field])) {
+                    $path = $validated[$field]->store("microstores/{$microstore->id}/{$field}", 'public');
+                    abort_if($path === false, 500, 'Could not store the image.');
+                    $paths[] = $path;
+                    $validated[$field.'_url'] = $disk->url($path);
+                    unset($validated[$field]);
+                }
+            }
+
+            $microstore->update($validated);
+        } catch (\Throwable $exception) {
+            $disk->delete($paths);
+            throw $exception;
+        }
 
         return $this->success($microstore->fresh(), 'Microstore updated successfully.');
     }
@@ -247,7 +268,7 @@ class MicrostoreOwnerController extends BaseController
         return $this->success(null, 'Product removed from microstore.');
     }
 
-    public function analytics(Request $request): JsonResponse
+    public function analytics(Request $request, MicrostoreAttributionService $attribution): JsonResponse
     {
         $user = $request->user('api');
         $microstore = $this->ownedStoreOrFail($request, $user->id);
@@ -261,21 +282,25 @@ class MicrostoreOwnerController extends BaseController
             ->limit(20)
             ->get();
 
-        $orderStatusBreakdown = Order::query()
-            ->where('microstore_id', $microstore->id)
+        $storeOrders = Order::query()->whereHas('items', fn ($items) => $items->where('microstore_id', $microstore->id));
+        $orderStatusBreakdown = (clone $storeOrders)
             ->select('status', DB::raw('COUNT(*) as count'))
             ->groupBy('status')
             ->pluck('count', 'status');
 
-        $topProducts = OrderItem::query()
-            ->whereHas('order', fn ($q) => $q->where('microstore_id', $microstore->id)->where('status', '!=', 'cancelled'))
+        $salesLines = OrderItem::query()->where('order_items.microstore_id', $microstore->id)
+            ->whereHas('order', fn ($q) => $q->whereIn('payment_status', ['paid', 'partially_refunded'])->where('status', '!=', 'cancelled'))
+            ->leftJoinSub($attribution->processedLineRefunds(), 'line_refunds', 'line_refunds.order_item_id', '=', 'order_items.id');
+        $netLine = 'CASE WHEN order_items.line_total > COALESCE(line_refunds.amount, 0) THEN order_items.line_total - COALESCE(line_refunds.amount, 0) ELSE 0 END';
+        $topProducts = (clone $salesLines)
             ->select(
                 'product_id',
                 DB::raw('MAX(product_name) as product_name'),
                 DB::raw('SUM(quantity) as units_sold'),
-                DB::raw('COALESCE(SUM(line_total), 0) as revenue')
+                DB::raw("COALESCE(SUM({$netLine}), 0) as revenue")
             )
             ->groupBy('product_id')
+            ->havingRaw("SUM({$netLine}) > 0")
             ->orderByDesc('revenue')
             ->limit(10)
             ->get()
@@ -286,14 +311,23 @@ class MicrostoreOwnerController extends BaseController
                 'revenue' => (float) $row->revenue,
             ])->values();
 
+        $series = (clone $salesLines)->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->where('orders.created_at', '>=', now()->subDays(29)->startOfDay())
+            ->selectRaw("DATE(orders.created_at) as date, SUM({$netLine}) as sales")
+            ->groupByRaw('DATE(orders.created_at)')
+            ->orderBy('date')
+            ->get()
+            ->map(fn ($row): array => ['date' => $row->date, 'sales' => (float) $row->sales]);
+
         return $this->success([
             'microstore_id' => $microstore->id,
             'name' => $microstore->name,
             'slug' => $microstore->slug,
             'views_count' => (int) $microstore->views_count,
             'clicks_count' => $totalClicks,
-            'orders_count' => (int) $microstore->orders_count,
-            'total_revenue' => (float) $microstore->total_revenue,
+            'orders_count' => (clone $storeOrders)->count(),
+            'total_revenue' => (float) (clone $salesLines)->sum(DB::raw($netLine)),
+            'series' => $series,
             'order_status_breakdown' => $orderStatusBreakdown,
             'top_performing_products' => $topProducts,
             'recent_events' => $recentEvents,

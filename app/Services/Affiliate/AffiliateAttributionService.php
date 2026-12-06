@@ -220,9 +220,12 @@ class AffiliateAttributionService
     /**
      * Record sales, commissions, ledger entries and link conversion idempotently.
      */
-    public function attributeConversion(Order $order, ?string $explicitCode = null, ?string $cookieToken = null): void
+    public function attributeConversion(Order $order, ?string $explicitCode = null, ?string $cookieToken = null, bool $scopeToItems = false): void
     {
-        if (AffiliateSale::where('order_id', $order->id)->exists()) {
+        $order->loadMissing('items');
+        $existingSales = AffiliateSale::where('order_id', $order->id)
+            ->when($scopeToItems, fn ($query) => $query->whereIn('order_item_id', $order->items->modelKeys()));
+        if ((clone $existingSales)->exists()) {
             return;
         }
 
@@ -244,8 +247,8 @@ class AffiliateAttributionService
         $promoCodeId = $resolved['promo_code_id'];
         $clickId = $resolved['click_id'];
 
-        DB::transaction(function () use ($order, $affiliate, $saleType, $linkId, $promoCodeId, $clickId): void {
-            if (AffiliateSale::where('order_id', $order->id)->lockForUpdate()->exists()) {
+        DB::transaction(function () use ($order, $affiliate, $saleType, $linkId, $promoCodeId, $clickId, $existingSales): void {
+            if ($existingSales->lockForUpdate()->exists()) {
                 return;
             }
 

@@ -91,6 +91,36 @@ class OrderCreationTest extends TestCase
             ->assertJsonPath('data.items.0.unit_price', '100000.00');
     }
 
+    public function test_checkout_saves_each_store_source_on_its_own_order_line(): void
+    {
+        [$buyer, $cart, $firstProduct, $address] = $this->checkoutContext();
+        $secondProduct = $firstProduct->replicate()->fill(['slug' => 'second-store-product', 'sku' => 'SECOND-001']);
+        $secondProduct->save();
+        app(CartService::class)->add($cart, $secondProduct, null, [], 1);
+        $sources = [];
+        $expected = [];
+        foreach ([$firstProduct, $secondProduct] as $product) {
+            $store = Microstore::create([
+                'user_id' => User::factory()->create()->id, 'slug' => 'store-'.$product->id,
+                'name' => 'Curated store', 'status' => 'active', 'moderation_status' => 'approved',
+            ]);
+            $store->curatedProducts()->create(['product_id' => $product->id]);
+            $sources[] = ['product_id' => (string) $product->id, 'slug' => $store->slug];
+            $expected[$product->id] = $store->id;
+        }
+
+        $orderId = $this->actingAs($buyer, 'api')->postJson('/api/v1/orders', [
+            'quote_id' => $this->quote($buyer, $cart, $address, 'card'),
+            'payment_method' => 'card', 'contact_email' => $buyer->email, 'microstore_sources' => $sources,
+        ], ['Idempotency-Key' => 'mixed-store-order-checkout'])->assertCreated()->json('data.id');
+
+        foreach ($expected as $productId => $storeId) {
+            $this->assertDatabaseHas('order_items', [
+                'order_id' => $orderId, 'product_id' => $productId, 'microstore_id' => $storeId,
+            ]);
+        }
+    }
+
     #[DataProvider('microstoreSources')]
     public function test_curated_store_source_puts_checkout_order_in_the_owner_dashboard(bool $guestClick, string $type): void
     {

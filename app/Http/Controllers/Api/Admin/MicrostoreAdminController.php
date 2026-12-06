@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Api\BaseController;
 use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreProduct;
+use App\Models\Microstore\MicrostoreWithdrawal;
 use App\Notifications\Microstore\MicrostoreModeratedNotification;
 use App\Services\Admin\AuditEventService;
 use Illuminate\Http\JsonResponse;
@@ -263,6 +264,71 @@ class MicrostoreAdminController extends BaseController
         $microstore->update(['is_featured' => $isFeatured]);
 
         return $this->success($microstore->fresh(), 'Microstore featured status updated.');
+    }
+
+    public function withdrawals(Request $request): JsonResponse
+    {
+        $data = $request->validate(['status' => ['nullable', 'in:pending,approved,rejected,paid']]);
+        $withdrawals = MicrostoreWithdrawal::query()
+            ->with('microstore:id,name')
+            ->whereHas('microstore', fn ($query) => $query->where('type', $request->route('storeType')))
+            ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
+            ->latest('id')->paginate(min(max($request->integer('per_page', 20), 1), 100));
+
+        return $this->success([
+            'items' => $withdrawals->items(),
+            'pagination' => ['last_page' => $withdrawals->lastPage(), 'total' => $withdrawals->total()],
+        ]);
+    }
+
+    public function updateWithdrawal(Request $request, MicrostoreWithdrawal $withdrawal): JsonResponse
+    {
+        $this->assertRouteStoreType($request, $withdrawal->microstore);
+        $data = $request->validate([
+            'status' => ['required', 'in:approved,rejected,paid'],
+            'payout_reference' => ['required_if:status,paid', 'nullable', 'string', 'max:100'],
+            'reason' => ['required_if:status,rejected', 'nullable', 'string', 'max:500'],
+        ]);
+
+        $updated = DB::transaction(function () use ($request, $withdrawal, $data): MicrostoreWithdrawal {
+            $store = Microstore::query()->whereKey($withdrawal->microstore_id)->lockForUpdate()->firstOrFail();
+            $locked = MicrostoreWithdrawal::query()->whereKey($withdrawal->id)->lockForUpdate()->firstOrFail();
+            $status = $data['status'];
+            $isPaid = $status === 'paid';
+            if ($locked->status === $status && (! $isPaid || $locked->payout_reference === $data['payout_reference'])) {
+                return $locked;
+            }
+
+            $allowed = match ($locked->status) {
+                'pending' => ['approved', 'rejected'],
+                'approved' => ['paid', 'rejected'],
+                default => [],
+            };
+            abort_unless(in_array($status, $allowed, true), 409, 'This withdrawal cannot move to that status.');
+            abort_if($status === 'approved' && ! $store->isPubliclyActive(), 422, 'The store must be active to approve a withdrawal.');
+            if ($isPaid && MicrostoreWithdrawal::where('payout_reference', $data['payout_reference'])->exists()) {
+                throw ValidationException::withMessages(['payout_reference' => ['This payout reference is already in use.']]);
+            }
+
+            $before = $locked->status;
+            $locked->update([
+                'status' => $status,
+                'payout_reference' => $isPaid ? $data['payout_reference'] : null,
+                'processed_at' => in_array($status, ['paid', 'rejected'], true) ? now() : null,
+            ]);
+            $this->auditEvents->record(
+                action: 'microstore.withdrawal.updated',
+                actor: $request->user('api'),
+                subject: $locked,
+                reason: $data['reason'] ?? $status,
+                before: ['status' => $before],
+                after: ['status' => $status],
+            );
+
+            return $locked;
+        });
+
+        return $this->success($updated, 'Withdrawal updated.');
     }
 
     private function assertRouteStoreType(Request $request, Microstore $microstore): void

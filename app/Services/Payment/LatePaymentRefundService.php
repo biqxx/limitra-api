@@ -10,6 +10,8 @@ use Illuminate\Support\Str;
 
 class LatePaymentRefundService
 {
+    public const string SOURCE = 'late_payment';
+
     public function __construct(private readonly RefundNotificationService $notifications) {}
 
     public function ensure(Payment $payment): Refund
@@ -25,7 +27,7 @@ class LatePaymentRefundService
                 'reference' => 'LMT-AUTO-REF-'.Str::upper(Str::random(20)),
                 'provider' => $payment->provider,
                 'method' => 'original_payment',
-                'source' => 'late_payment',
+                'source' => self::SOURCE,
                 'status' => 'initiating',
                 'currency' => $payment->currency,
                 'amount' => $payment->amount,

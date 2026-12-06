@@ -5,11 +5,14 @@ namespace Tests\Feature\Microstore;
 use App\Http\Middleware\TrackAnalytics;
 use App\Models\Microstore\Microstore;
 use App\Models\Order\Order;
+use App\Models\Order\ReturnRequest;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
 use App\Models\User;
 use App\Services\Microstore\MicrostoreAttributionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class MicrostoreDomainTest extends TestCase
@@ -57,6 +60,41 @@ class MicrostoreDomainTest extends TestCase
             'stock' => 20,
             'status' => 'active',
         ]);
+    }
+
+    public function test_owner_can_upload_logo_and_banner_on_the_settings_request(): void
+    {
+        $disk = Storage::fake('public');
+        $store = Microstore::create([
+            'user_id' => $this->creator->id, 'name' => 'Image Store', 'slug' => 'image-store',
+            'status' => 'active', 'moderation_status' => 'approved',
+        ]);
+        $url = '/api/v1/my-microstore';
+
+        $this->actingAs(User::factory()->create(), 'api')
+            ->post($url, ['_method' => 'PATCH', 'logo' => UploadedFile::fake()->image('other.png')], ['Accept' => 'application/json'])
+            ->assertNotFound();
+
+        $response = $this->actingAs($this->creator, 'api')->post($url, [
+            '_method' => 'PATCH',
+            'name' => 'Updated Image Store',
+            'logo' => UploadedFile::fake()->image('logo.png', 500, 500),
+            'banner' => UploadedFile::fake()->image('banner.jpg', 1200, 400),
+        ], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('data.name', 'Updated Image Store');
+
+        foreach (['logo', 'banner'] as $field) {
+            $imageUrl = $response->json("data.{$field}_url");
+            $path = "microstores/{$store->id}/{$field}/".basename($imageUrl);
+            $disk->assertExists($path);
+            $this->assertSame($disk->url($path), $imageUrl);
+        }
+
+        $this->getJson('/api/v1/microstores/image-store')
+            ->assertOk()->assertJsonPath('data.banner_url', $response->json('data.banner_url'));
+        $this->post($url, ['_method' => 'PATCH', 'logo' => UploadedFile::fake()->create('invalid.txt')], ['Accept' => 'application/json'])
+            ->assertUnprocessable()->assertJsonValidationErrors('logo');
+        $this->patchJson($url, ['logo_url' => null])->assertOk()->assertJsonPath('data.logo_url', null)
+            ->assertJsonPath('data.banner_url', $response->json('data.banner_url'));
     }
 
     public function test_creator_can_create_and_manage_microstore_and_products(): void
@@ -449,5 +487,104 @@ class MicrostoreDomainTest extends TestCase
         $microstore->refresh();
         $this->assertSame(0, $microstore->orders_count);
         $this->assertSame('0.00', $microstore->total_revenue);
+    }
+
+    public function test_mixed_checkout_credits_and_reverses_each_store_independently(): void
+    {
+        $buyer = User::factory()->create();
+        $secondOwner = User::factory()->create();
+        $first = Microstore::create(['user_id' => $this->creator->id, 'name' => 'First Store', 'slug' => 'first-store', 'status' => 'active', 'moderation_status' => 'approved']);
+        $second = Microstore::create(['user_id' => $secondOwner->id, 'name' => 'Second Store', 'slug' => 'second-store', 'type' => 'celebrity', 'status' => 'active', 'moderation_status' => 'approved']);
+        $first->curatedProducts()->create(['product_id' => $this->product1->id]);
+        $second->curatedProducts()->create(['product_id' => $this->product2->id]);
+        $attribution = app(MicrostoreAttributionService::class);
+        $ordinary = $this->product2->replicate()->fill(['slug' => 'ordinary-product']);
+        $ordinary->save();
+        $productIds = [$this->product1->id, $this->product2->id, $ordinary->id];
+        $sources = $attribution->resolveForProducts($buyer->id, ['microstore_sources' => [
+            ['product_id' => $this->product1->id, 'slug' => $first->slug],
+            ['product_id' => $this->product2->id, 'slug' => $second->slug],
+        ]], $productIds);
+        $this->assertSame([$first->id, $second->id], array_values(array_map(fn ($store) => $store->id, $sources)));
+
+        $order = Order::create([
+            'user_id' => $buyer->id, 'microstore_id' => $first->id, 'number' => 'LMT-MIXED-001',
+            'currency' => 'NGN', 'subtotal' => 75000, 'discount_total' => 0, 'credit_total' => 0,
+            'shipping_total' => 0, 'grand_total' => 75000, 'total_amount' => 75000, 'status' => 'confirmed',
+            'payment_status' => 'paid', 'fulfilment_status' => 'unfulfilled', 'payment_method' => 'card',
+            'contact_email' => $buyer->email, 'delivery_method' => 'standard', 'shipping_address' => ['city' => 'Lagos'],
+        ]);
+
+        foreach ([$this->product1, $this->product2, $ordinary] as $product) {
+            $order->items()->create([
+                'microstore_id' => ($sources[$product->id] ?? null)?->id,
+                'product_id' => $product->id, 'product_name' => $product->name, 'quantity' => 1,
+                'unit_price' => $product->price, 'price_at_purchase' => $product->price, 'line_total' => $product->price,
+            ]);
+        }
+        $attribution->recordOrder($order);
+        $attribution->recordOrder($order);
+        $this->assertSame('45000.00', $first->fresh()->total_revenue);
+        $this->assertSame('15000.00', $second->fresh()->total_revenue);
+
+        $this->actingAs($secondOwner, 'api')->getJson('/api/v1/my-celebrity-store/orders')
+            ->assertOk()->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.product_id', $this->product2->id);
+        $this->getJson('/api/v1/my-celebrity-store/analytics')
+            ->assertOk()->assertJsonCount(1, 'data.top_performing_products')
+            ->assertJsonPath('data.top_performing_products.0.product_id', $this->product2->id)
+            ->assertJsonCount(1, 'data.series');
+
+        $this->getJson('/api/v1/my-celebrity-store/earnings')->assertOk()->assertJsonPath('data.gross_sales', 15000);
+        $return = ReturnRequest::create([
+            'number' => 'RET-MIXED-001', 'order_id' => $order->id, 'user_id' => $buyer->id,
+            'status' => 'completed', 'resolution' => 'refund', 'currency' => 'NGN',
+            'requested_total' => 15000, 'approved_total' => 15000,
+        ]);
+        $return->items()->create([
+            'order_item_id' => $order->items()->where('product_id', $this->product2->id)->value('id'),
+            'quantity' => 1, 'approved_quantity' => 1, 'reason' => 'damaged',
+            'unit_price' => 15000, 'requested_amount' => 15000, 'approved_amount' => 15000,
+        ]);
+        $return->refunds()->create([
+            'order_id' => $order->id, 'user_id' => $buyer->id, 'reference' => 'REF-MIXED-001',
+            'method' => 'wallet', 'status' => 'processed', 'currency' => 'NGN', 'amount' => 15000,
+            'amount_minor' => 1500000, 'reason' => 'damaged',
+        ]);
+        $order->update(['payment_status' => 'partially_refunded', 'status' => 'delivered', 'fulfilment_status' => 'delivered']);
+        $order->shipment()->create([
+            'status' => 'delivered', 'courier' => 'fixture', 'tracking_number' => 'MIXED-001', 'shipped_at' => now(), 'delivered_at' => now(),
+        ]);
+        $this->getJson('/api/v1/my-celebrity-store/earnings')->assertOk()->assertJsonPath('data.available_balance', 0);
+        $this->getJson('/api/v1/my-celebrity-store/analytics')->assertOk()->assertJsonPath('data.total_revenue', 0)
+            ->assertJsonCount(0, 'data.top_performing_products');
+        $this->actingAs($this->creator, 'api')->getJson('/api/v1/my-microstore/earnings')
+            ->assertOk()->assertJsonPath('data.available_balance', 4500);
+        $this->getJson('/api/v1/my-microstore/analytics')->assertOk()->assertJsonPath('data.total_revenue', 45000);
+
+        $payload = ['amount' => 500, 'payout_details' => [
+            'bank_name' => 'Test Bank', 'account_number' => '0012345678', 'account_name' => 'Test Owner',
+        ]];
+        $firstRequest = $this->postJson('/api/v1/my-microstore/withdrawals', $payload)->assertCreated()->json('data.id');
+        $secondRequest = $this->postJson('/api/v1/my-microstore/withdrawals', $payload)->assertCreated()->json('data.id');
+        $this->getJson('/api/v1/my-microstore/withdrawals')->assertOk()->assertJsonPath('data.available_balance', 3500);
+
+        $queue = '/api/v1/admin/microstores/payouts/withdrawals';
+        $this->getJson($queue)->assertForbidden();
+        $this->actingAs($this->admin, 'api')->getJson($queue.'?status=pending')->assertOk()->assertJsonCount(2, 'data.items');
+        $this->patchJson("/api/v1/admin/celebrity-stores/payouts/withdrawals/{$firstRequest}", ['status' => 'approved'])->assertNotFound();
+        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'paid', 'payout_reference' => 'TRANSFER-001'])->assertConflict();
+        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'approved'])->assertOk();
+        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'paid'])->assertUnprocessable();
+        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'paid', 'payout_reference' => 'TRANSFER-001'])->assertOk()
+            ->assertJsonPath('data.payout_reference', 'TRANSFER-001');
+        $this->patchJson("{$queue}/{$secondRequest}", ['status' => 'rejected', 'reason' => 'Incorrect account name'])->assertOk();
+        $this->actingAs($this->creator, 'api')->getJson('/api/v1/my-microstore/withdrawals')
+            ->assertOk()->assertJsonPath('data.available_balance', 4000);
+
+        $attribution->reverseOrder($order, 'order_fully_refunded');
+        $attribution->reverseOrder($order, 'order_fully_refunded');
+        $this->assertSame('0.00', $first->fresh()->total_revenue);
+        $this->assertSame('0.00', $second->fresh()->total_revenue);
     }
 }

@@ -110,12 +110,13 @@ class OrderCreationService
                 $reservationExpiresAt = $isCash || $isWalletPaid
                     ? null
                     : now()->addMinutes((int) $this->settings->value('orders.inventory_reservation_minutes'));
-                $microstore = $this->microstores->resolveForOrder(
+                $storesByProduct = $this->microstores->resolveForProducts(
                     $userId,
                     $data,
                     $quote->items->pluck('product_id')->all(),
                     $data['microstore_session_id'] ?? null,
                 );
+                $microstore = reset($storesByProduct) ?: null;
                 $order = Order::create([
                     'user_id' => $userId,
                     'checkout_quote_id' => $quote->id,
@@ -147,10 +148,9 @@ class OrderCreationService
                 ]);
                 $this->walletCheckout->debitForOrder($order, $quote);
 
-                $storeProducts = $microstore?->curatedProducts()->pluck('product_id')->map(fn ($id): int => (int) $id)->flip();
                 foreach ($quote->items as $quoteItem) {
                     $order->items()->create([
-                        'microstore_id' => $storeProducts?->has((int) $quoteItem->product_id) ? $microstore->id : null,
+                        'microstore_id' => ($storesByProduct[$quoteItem->product_id] ?? null)?->id,
                         'product_id' => $quoteItem->product_id,
                         'variant_id' => $quoteItem->variant_id,
                         'product_name' => $quoteItem->product_name,

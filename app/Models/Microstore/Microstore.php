@@ -6,10 +6,12 @@ use App\Models\Order\Order;
 use App\Models\Product\Product;
 use App\Models\User;
 use App\Models\User\Role;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Storage;
 
 class Microstore extends Model
 {
@@ -53,6 +55,35 @@ class Microstore extends Model
             'estimated_followers' => 'integer',
             'moderated_at' => 'datetime',
         ];
+    }
+
+    protected function logoUrl(): Attribute
+    {
+        return Attribute::get(fn (?string $url) => $this->serveStoredImage($url, 'logo'));
+    }
+
+    protected function bannerUrl(): Attribute
+    {
+        return Attribute::get(fn (?string $url) => $this->serveStoredImage($url, 'banner'));
+    }
+
+    public static function imageUrl(string $path): string
+    {
+        return rtrim(config('app.url'), '/').'/api/v1/store-media/'.substr($path, strlen('microstores/'));
+    }
+
+    private function serveStoredImage(?string $url, string $kind): ?string
+    {
+        $directory = "microstores/{$this->id}/{$kind}/";
+        $prefix = rtrim(Storage::disk('public')->url($directory), '/').'/';
+        if ($url && str_starts_with($url, $prefix)) {
+            $file = substr($url, strlen($prefix));
+            if (preg_match('/^[a-zA-Z0-9]+\.(jpe?g|png|webp)$/D', $file)) {
+                return self::imageUrl($directory.$file);
+            }
+        }
+
+        return $url;
     }
 
     public function isPubliclyActive(): bool

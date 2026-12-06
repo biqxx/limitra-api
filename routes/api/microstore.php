@@ -6,6 +6,11 @@ use App\Http\Controllers\Api\Microstore\MicrostoreOwnerController;
 use App\Http\Controllers\Api\Microstore\MicrostorePublicController;
 use Illuminate\Support\Facades\Route;
 
+Route::get('store-media/{store}/{kind}/{file}', [MicrostorePublicController::class, 'image'])
+    ->whereNumber('store')->whereIn('kind', ['logo', 'banner'])
+    ->where('file', '[a-zA-Z0-9]+\.(?:jpe?g|png|webp)')
+    ->name('store-media.show');
+
 // ── Public Microstores ──────────────────────────────────────────────────────
 Route::middleware(['auth:api', 'active.session'])->prefix('store-chat')->group(function (): void {
     Route::get('socket', [MicrostoreChatController::class, 'socket']);

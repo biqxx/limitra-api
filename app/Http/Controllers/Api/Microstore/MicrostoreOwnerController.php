@@ -152,7 +152,7 @@ class MicrostoreOwnerController extends BaseController
                     $path = $validated[$field]->store("microstores/{$microstore->id}/{$field}", 'public');
                     abort_if($path === false, 500, 'Could not store the image.');
                     $paths[] = $path;
-                    $validated[$field.'_url'] = $disk->url($path);
+                    $validated[$field.'_url'] = Microstore::imageUrl($path);
                     unset($validated[$field]);
                 }
             }

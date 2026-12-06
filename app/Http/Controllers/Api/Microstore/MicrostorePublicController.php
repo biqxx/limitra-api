@@ -8,10 +8,24 @@ use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreEvent;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class MicrostorePublicController extends BaseController
 {
+    public function image(string $store, string $kind, string $file): StreamedResponse
+    {
+        $disk = Storage::disk('public');
+        $path = "microstores/{$store}/{$kind}/{$file}";
+        abort_unless($disk->exists($path), 404);
+
+        return $disk->response($path, null, [
+            'Cache-Control' => 'public, max-age=86400',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     public function index(Request $request): JsonResponse
     {
         $storeType = $this->resolveStoreType($request);

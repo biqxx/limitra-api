@@ -86,15 +86,28 @@ class MicrostoreDomainTest extends TestCase
             $imageUrl = $response->json("data.{$field}_url");
             $path = "microstores/{$store->id}/{$field}/".basename($imageUrl);
             $disk->assertExists($path);
-            $this->assertSame($disk->url($path), $imageUrl);
+            $this->assertSame(Microstore::imageUrl($path), $imageUrl);
+            $this->get(parse_url($imageUrl, PHP_URL_PATH))->assertOk()->assertHeader('X-Content-Type-Options', 'nosniff');
         }
 
+        $bannerPath = 'microstores/'.$store->id.'/banner/'.basename($response->json('data.banner_url'));
+        $store->update(['banner_url' => $disk->url($bannerPath)]);
         $this->getJson('/api/v1/microstores/image-store')
             ->assertOk()->assertJsonPath('data.banner_url', $response->json('data.banner_url'));
         $this->post($url, ['_method' => 'PATCH', 'logo' => UploadedFile::fake()->create('invalid.txt')], ['Accept' => 'application/json'])
             ->assertUnprocessable()->assertJsonValidationErrors('logo');
         $this->patchJson($url, ['logo_url' => null])->assertOk()->assertJsonPath('data.logo_url', null)
             ->assertJsonPath('data.banner_url', $response->json('data.banner_url'));
+        $this->get('/api/v1/store-media/'.$store->id.'/banner/missing.jpg')->assertNotFound();
+        $celebrity = Microstore::create([
+            'user_id' => $this->creator->id, 'name' => 'Celebrity Image Store', 'slug' => 'celebrity-image-store',
+            'type' => 'celebrity', 'status' => 'active', 'moderation_status' => 'approved',
+        ]);
+        $celebrityImage = $this->post('/api/v1/my-celebrity-store', [
+            '_method' => 'PATCH', 'banner' => UploadedFile::fake()->image('celebrity.png'),
+        ], ['Accept' => 'application/json'])->assertOk()->json('data.banner_url');
+        $this->assertStringContainsString('/store-media/'.$celebrity->id.'/banner/', $celebrityImage);
+        $this->get(parse_url($celebrityImage, PHP_URL_PATH))->assertOk()->assertHeader('Content-Type', 'image/png');
     }
 
     public function test_creator_can_create_and_manage_microstore_and_products(): void

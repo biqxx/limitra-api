@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Resources\AddressResource;
 use App\Models\Address\Address;
 use App\Services\Logistics\GigLogisticsService;
+use App\Services\Logistics\RedStarService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,7 +14,7 @@ use OpenApi\Attributes as OA;
 
 class AddressController extends BaseController
 {
-    public function __construct(private readonly GigLogisticsService $gig) {}
+    public function __construct(private readonly GigLogisticsService $gig, private readonly RedStarService $redStar) {}
     // ═══════════════════════════════════════════════════════════════════════
     //  Standard apiResource methods
     // ═══════════════════════════════════════════════════════════════════════
@@ -83,7 +84,7 @@ class AddressController extends BaseController
             'state' => ['required_if:type,billing', 'nullable', 'string', 'max:100'],
             'country' => ['nullable', 'string', 'size:2'],
             'postal_code' => ['nullable', 'string', 'max:20'],
-            'gig_station_id' => ['required_if:type,delivery', 'nullable', 'integer', 'min:1'],
+            'gig_station_id' => ['nullable', 'integer', 'min:1'],
             'gig_service_centre_id' => ['nullable', 'integer', 'min:1'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
@@ -92,7 +93,10 @@ class AddressController extends BaseController
             'is_default' => ['nullable', 'boolean'],
         ]);
 
-        if ($data['type'] === 'delivery') {
+        if ($data['type'] === 'delivery' && empty($data['gig_station_id'])) {
+            $data = $this->mapLegacyAddress($data);
+        }
+        if ($data['type'] === 'delivery' && ! empty($data['gig_station_id'])) {
             $location = $this->gig->resolveLocation(
                 (int) $data['gig_station_id'],
                 isset($data['gig_service_centre_id']) ? (int) $data['gig_service_centre_id'] : null,
@@ -109,7 +113,7 @@ class AddressController extends BaseController
             $data['latitude'] = $data['latitude'] ?? $location['latitude'];
             $data['longitude'] = $data['longitude'] ?? $location['longitude'];
             $data['state'] = $location['state_name'];
-            $data['city'] = $data['city'] ?: ($location['service_centre_name'] ?: $location['station_name']);
+            $data['city'] = ($data['city'] ?? null) ?: ($location['service_centre_name'] ?: $location['station_name']);
             $data['country'] = 'NG';
         }
 
@@ -203,33 +207,42 @@ class AddressController extends BaseController
 
         $effectiveType = $data['type'] ?? $address->type;
 
-        if ($effectiveType === 'delivery' && ($request->hasAny(['type', 'gig_station_id', 'gig_service_centre_id']))) {
-            $stationId = (int) ($data['gig_station_id'] ?? $address->gig_station_id ?? 0);
-            $centreId = isset($data['gig_service_centre_id'])
-                ? (int) $data['gig_service_centre_id']
-                : $address->gig_service_centre_id;
+        if ($effectiveType === 'delivery' && $request->hasAny(['type', 'gig_station_id', 'gig_service_centre_id', 'redstar_city_code', 'redstar_town_id'])) {
+            $stationId = array_key_exists('gig_station_id', $data)
+                ? (int) ($data['gig_station_id'] ?? 0)
+                : (int) ($address->gig_station_id ?? 0);
+            $centreId = array_key_exists('gig_service_centre_id', $data)
+                ? $data['gig_service_centre_id']
+                : ($stationId === $address->gig_station_id ? $address->gig_service_centre_id : null);
 
             if ($stationId <= 0) {
-                throw ValidationException::withMessages([
-                    'gig_station_id' => ['Delivery addresses must use a valid GIG Logistics station.'],
+                $data['gig_station_id'] = null;
+                $data['gig_service_centre_id'] = null;
+                $data = $this->mapLegacyAddress($data + [
+                    'redstar_city_code' => $address->redstar_city_code,
+                    'redstar_town_id' => $address->redstar_town_id,
                 ]);
+            } else {
+                $location = $this->gig->resolveLocation($stationId, $centreId);
+
+                if (! $location) {
+                    throw ValidationException::withMessages([
+                        'gig_station_id' => ['The selected station or service centre is not a valid GIG Logistics delivery location.'],
+                    ]);
+                }
+
+                $data['gig_station_id'] = $location['station_id'];
+                $data['gig_service_centre_id'] = $location['service_centre_id'];
+                $data['latitude'] = $data['latitude'] ?? $location['latitude'];
+                $data['longitude'] = $data['longitude'] ?? $location['longitude'];
+                $data['state'] = $location['state_name'];
+                $data['city'] = ($data['city'] ?? null) ?: ($location['service_centre_name'] ?: $location['station_name']);
+                $data['country'] = 'NG';
+                if (! $request->hasAny(['redstar_city_code', 'redstar_town_id'])) {
+                    $data['redstar_city_code'] = null;
+                    $data['redstar_town_id'] = null;
+                }
             }
-
-            $location = $this->gig->resolveLocation($stationId, $centreId);
-
-            if (! $location) {
-                throw ValidationException::withMessages([
-                    'gig_station_id' => ['The selected station or service centre is not a valid GIG Logistics delivery location.'],
-                ]);
-            }
-
-            $data['gig_station_id'] = $location['station_id'];
-            $data['gig_service_centre_id'] = $location['service_centre_id'];
-            $data['latitude'] = $data['latitude'] ?? $location['latitude'];
-            $data['longitude'] = $data['longitude'] ?? $location['longitude'];
-            $data['state'] = $location['state_name'];
-            $data['city'] = ($data['city'] ?? null) ?: ($location['service_centre_name'] ?: $location['station_name']);
-            $data['country'] = 'NG';
         }
 
         DB::transaction(function () use ($data, $address): void {
@@ -303,6 +316,22 @@ class AddressController extends BaseController
     // ═══════════════════════════════════════════════════════════════════════
     //  Private helpers
     // ═══════════════════════════════════════════════════════════════════════
+
+    private function mapLegacyAddress(array $data): array
+    {
+        if (empty($data['redstar_city_code']) || empty($data['redstar_town_id'])) {
+            throw ValidationException::withMessages(['gig_station_id' => ['Select a GIG Logistics station.']]);
+        }
+        $location = $this->redStar->resolveLocation($data['redstar_city_code'], (int) $data['redstar_town_id']);
+        if (! $location) {
+            throw ValidationException::withMessages(['redstar_town_id' => ['Select a valid Red Star delivery town.']]);
+        }
+
+        return array_replace($data, [
+            'redstar_city_code' => $location['city_code'], 'redstar_town_id' => $location['town_id'],
+            'state' => $location['city_name'], 'city' => $location['town_name'], 'country' => 'NG',
+        ]);
+    }
 
     private function demotePreviousDefault(int $userId, string $type, int $excludeId = 0): void
     {

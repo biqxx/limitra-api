@@ -15,6 +15,7 @@ class CheckoutController extends BaseController
             'cart_id' => ['required', 'integer', 'exists:carts,id'],
             'address_id' => ['required', 'integer', 'exists:addresses,id'],
             'delivery_method' => ['required', 'string', 'exists:delivery_methods,code'],
+            'pickup_type' => ['nullable', 'integer', 'in:0,1'],
             'payment_method' => ['required', 'in:card,bank_transfer'],
             'saved_card_id' => ['nullable', 'integer', 'exists:saved_cards,id'],
             'promotion_code' => ['nullable', 'string', 'max:50'],

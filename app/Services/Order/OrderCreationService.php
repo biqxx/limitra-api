@@ -48,8 +48,39 @@ class OrderCreationService
             return $this->replay($existing, $requestHash);
         }
 
+        // Pre-fetch live carrier delivery rate outside the inventory-locking DB transaction
+        // so external HTTP timeouts cannot hold hot Product/ProductVariant row locks.
+        $prefetchedShipping = null;
+        $previewQuote = CheckoutQuote::where('quote_id', $data['quote_id'])
+            ->where('user_id', $userId)
+            ->first();
+        if (
+            $previewQuote
+            && ! $previewQuote->consumed_at
+            && ! $previewQuote->expires_at->isPast()
+            && $previewQuote->payment_method === ($data['payment_method'] ?? null)
+            && ! empty($previewQuote->shipping_snapshot['code'])
+        ) {
+            $previewCart = Cart::with(['items.product.sources', 'items.variant'])
+                ->whereKey($previewQuote->cart_id)
+                ->where('user_id', $userId)
+                ->where('status', 'active')
+                ->first();
+            $previewAddress = Address::whereKey($previewQuote->address_id)
+                ->where('user_id', $userId)
+                ->first();
+            if ($previewCart && $previewAddress) {
+                $prefetchedShipping = collect($this->delivery->forAddress(
+                    $previewCart,
+                    $previewAddress,
+                    $previewQuote->shipping_snapshot['pickup_type'] ?? null,
+                    $previewQuote->shipping_snapshot['code'],
+                ))->firstWhere('code', $previewQuote->shipping_snapshot['code']);
+            }
+        }
+
         try {
-            return DB::transaction(function () use ($data, $userId, $idempotencyKey, $requestHash) {
+            return DB::transaction(function () use ($data, $userId, $idempotencyKey, $requestHash, $prefetchedShipping) {
                 $existing = IdempotencyKey::where('user_id', $userId)
                     ->where('operation', self::OPERATION)
                     ->where('key', $idempotencyKey)
@@ -103,7 +134,7 @@ class OrderCreationService
 
                 $this->assertInventoryAndPrices($quote, $products, $variants);
                 $address = Address::whereKey($quote->address_id)->where('user_id', $userId)->firstOrFail();
-                $this->assertTotalsAndRules($quote, $cart, $address, $userId);
+                $this->assertTotalsAndRules($quote, $cart, $address, $userId, $prefetchedShipping);
 
                 $isCash = $quote->payment_method === 'cash_on_delivery';
                 $isWalletPaid = (float) $quote->grand_total === 0.0 && (float) $quote->wallet_credit > 0;
@@ -270,7 +301,7 @@ class OrderCreationService
         }
     }
 
-    private function assertTotalsAndRules(CheckoutQuote $quote, Cart $cart, Address $address, int $userId): void
+    private function assertTotalsAndRules(CheckoutQuote $quote, Cart $cart, Address $address, int $userId, ?array $prefetchedShipping = null): void
     {
         $subtotal = $cart->items->sum(fn ($item) => (float) ($item->variant ? $item->variant->effectivePrice($item->product) : $item->product->effectivePrice()) * $item->quantity);
         if (! $this->sameMoney($subtotal, $quote->subtotal)) {
@@ -296,7 +327,17 @@ class OrderCreationService
             }
         }
 
-        $shipping = collect($this->delivery->forAddress(
+        if ($quote->shipping_snapshot['code'] === 'redstar') {
+            foreach (['redstar_city_code', 'redstar_town_id'] as $field) {
+                $saved = $quote->address_snapshot[$field] ?? null;
+                $current = $address->{$field};
+                if (($saved === null) !== ($current === null) || $saved != $current) {
+                    $this->invalidQuote('The Red Star delivery location changed. Create a new quote.');
+                }
+            }
+        }
+
+        $shipping = $prefetchedShipping ?? collect($this->delivery->forAddress(
             $cart, $address, $quote->shipping_snapshot['pickup_type'] ?? null, $quote->shipping_snapshot['code'],
         ))->firstWhere('code', $quote->shipping_snapshot['code']);
         if (! $shipping) {
@@ -304,7 +345,7 @@ class OrderCreationService
         }
 
         $shippingTotal = ! empty($promotion['free_shipping']) ? 0 : (float) $shipping['fee'];
-        $grandTotal = max(0, $subtotal - (float) $quote->discount_total - (float) $quote->wallet_credit + $shippingTotal);
+        $grandTotal = max(0, $subtotal - min($subtotal, (float) $quote->discount_total) + $shippingTotal - (float) $quote->wallet_credit);
         if (! $this->sameMoney($shippingTotal, $quote->shipping_total)
             || ! $this->sameMoney($grandTotal, $quote->grand_total)) {
             $this->invalidQuote('The checkout total changed. Create a new quote.');

@@ -230,7 +230,7 @@ class CommerceRuleController extends BaseController
 
     public function storePromotion(Request $request): JsonResponse
     {
-        $data = $request->validate($this->promotionRules());
+        $data = $request->validate($this->promotionRules(false, null, $request->input('type')));
         $productIds = $data['product_ids'] ?? [];
         $categoryIds = $data['category_ids'] ?? [];
         unset($data['product_ids'], $data['category_ids']);
@@ -245,7 +245,7 @@ class CommerceRuleController extends BaseController
 
     public function updatePromotion(Request $request, Promotion $promotion): JsonResponse
     {
-        $data = $request->validate($this->promotionRules(true, $promotion));
+        $data = $request->validate($this->promotionRules(true, $promotion, $request->input('type', $promotion->type)));
         if (isset($data['code'])) {
             $data['code'] = strtoupper($data['code']);
         }
@@ -299,14 +299,18 @@ class CommerceRuleController extends BaseController
         ];
     }
 
-    private function promotionRules(bool $sometimes = false, ?Promotion $promotion = null): array
+    private function promotionRules(bool $sometimes = false, ?Promotion $promotion = null, ?string $type = null): array
     {
         $required = $sometimes ? 'sometimes' : 'required';
+        $valueRules = [$required, 'numeric', 'min:0'];
+        if ($type === 'percentage') {
+            $valueRules[] = 'max:100';
+        }
 
         return [
             'code' => [$required, 'string', 'max:50', Rule::unique('promotions')->ignore($promotion)],
             'name' => [$required, 'string', 'max:150'], 'type' => [$required, 'in:percentage,fixed,free_shipping'],
-            'value' => [$required, 'numeric', 'min:0'], 'maximum_discount' => ['nullable', 'numeric', 'min:0'],
+            'value' => $valueRules, 'maximum_discount' => ['nullable', 'numeric', 'min:0'],
             'minimum_spend' => ['nullable', 'numeric', 'min:0'], 'usage_limit' => ['nullable', 'integer', 'min:1'],
             'per_customer_limit' => ['nullable', 'integer', 'min:1'], 'starts_at' => ['nullable', 'date'],
             'ends_at' => ['nullable', 'date', 'after:starts_at'], 'active' => ['nullable', 'boolean'],

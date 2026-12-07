@@ -64,17 +64,7 @@ class CheckoutQuoteService
         });
         $subtotal = $lines->sum('line_total');
 
-        $deliveryOptions = $this->delivery->options(
-            $cart,
-            $address->country,
-            $address->state,
-            $address->city,
-            $address->gig_station_id,
-            $address->gig_service_centre_id,
-            null,
-            $address->latitude,
-            $address->longitude,
-        );
+        $deliveryOptions = $this->delivery->forAddress($cart, $address, $data['pickup_type'] ?? null, $data['delivery_method']);
         $shipping = collect($deliveryOptions)->firstWhere('code', $data['delivery_method']);
         if (! $shipping) {
             throw ValidationException::withMessages(['delivery_method' => ['The selected delivery method is unavailable for this cart and address.']]);
@@ -96,10 +86,10 @@ class CheckoutQuoteService
         if (! empty($data['promotion_code'])) {
             $promotion = $this->promotions->validate($data['promotion_code'], $cart, $userId);
         }
-        $discount = (float) ($promotion['discount_amount'] ?? 0);
+        $discount = min($subtotal, max(0.0, (float) ($promotion['discount_amount'] ?? 0)));
         $shippingTotal = ! empty($promotion['free_shipping']) ? 0 : (float) $shipping['fee'];
         $shipping['fee'] = number_format($shippingTotal, 2, '.', '');
-        $grandTotalBeforeWallet = max(0, $subtotal - $discount + $shippingTotal);
+        $grandTotalBeforeWallet = max(0, $subtotal - $discount) + $shippingTotal;
         $walletSnapshot = null;
         $walletCreditMinor = 0;
         if (! empty($data['use_wallet_credit'])) {
@@ -156,6 +146,7 @@ class CheckoutQuoteService
                     'state' => $address->state, 'postal_code' => $address->postal_code, 'country' => $address->country,
                     'gig_station_id' => $address->gig_station_id, 'gig_service_centre_id' => $address->gig_service_centre_id,
                     'latitude' => $address->latitude, 'longitude' => $address->longitude,
+                    'redstar_city_code' => $address->redstar_city_code, 'redstar_town_id' => $address->redstar_town_id,
                 ],
                 'shipping_snapshot' => $shipping,
                 'promotion_snapshot' => $promotion,

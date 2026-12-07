@@ -61,7 +61,7 @@ class SyncRedStarShipmentsCommand extends Command
                                 'description' => $description,
                                 'location' => $location,
                                 'occurred_at' => $occurredAt,
-                                'source' => 'redstar',
+                                'source' => 'carrier',
                             ]);
                         }
                     }

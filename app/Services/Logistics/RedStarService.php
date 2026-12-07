@@ -284,6 +284,11 @@ class RedStarService
 
     private function client(): PendingRequest
     {
+        $baseUrl = trim((string) config('services.redstar.base_url', ''));
+        if ($baseUrl === '') {
+            throw new RuntimeException('Red Star Logistics is not configured.');
+        }
+
         $headers = [];
         $apiKey = config('services.redstar.api_key');
 
@@ -291,7 +296,7 @@ class RedStarService
             $headers['X-API-KEY'] = $apiKey;
         }
 
-        return Http::baseUrl((string) config('services.redstar.base_url'))
+        return Http::baseUrl($baseUrl)
             ->withHeaders($headers)
             ->acceptJson()
             ->asJson()

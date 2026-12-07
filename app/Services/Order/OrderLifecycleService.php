@@ -40,6 +40,11 @@ class OrderLifecycleService
                 $this->invalid('order', 'This order can no longer be cancelled.');
             }
 
+            $shipment = $order->shipment()->first();
+            if ($shipment && ! in_array(data_get($shipment->metadata, 'booking_status'), ['rejected', 'cancelled'], true)) {
+                $this->invalid('order', 'This order has a shipment or a pending carrier booking.');
+            }
+
             $payments = $order->payments()->lockForUpdate()->get();
             $walletOnlyPayment = (float) $order->grand_total === 0.0
                 && (float) $order->credit_total > 0
@@ -95,19 +100,13 @@ class OrderLifecycleService
         return DB::transaction(function () use ($order, $address, $userId) {
             $order = Order::whereKey($order->id)->where('user_id', $userId)->lockForUpdate()->firstOrFail();
             $address = Address::whereKey($address->id)->where('user_id', $userId)->firstOrFail();
-            if (! in_array($order->status, ['pending_payment', 'confirmed'], true) || $order->shipment()->exists()) {
+            $shipment = $order->shipment()->first();
+            if (! in_array($order->status, ['pending_payment', 'confirmed'], true)
+                || ($shipment && ! in_array(data_get($shipment->metadata, 'booking_status'), ['rejected', 'cancelled'], true))) {
                 $this->invalid('address_id', 'The delivery address can no longer be changed.');
             }
 
-            $option = collect($this->delivery->optionsForSubtotal(
-                (float) $order->subtotal,
-                $order->currency,
-                $address->country,
-                $address->state,
-                $address->city,
-                $address->redstar_city_code,
-                $address->redstar_town_id,
-            ))->firstWhere('code', $order->delivery_method);
+            $option = collect($this->delivery->forOrderAddress($order, $address))->firstWhere('code', $order->delivery_method);
             if (! $option) {
                 $this->invalid('address_id', 'The selected delivery method is unavailable for this address.');
             }
@@ -138,17 +137,23 @@ class OrderLifecycleService
             if ($order->payment_method !== 'cash_on_delivery' && $order->payment_status !== 'paid') {
                 $this->invalid('order', 'Online-payment orders must be paid before shipping.');
             }
-            if ($order->shipment()->exists()) {
+            $shipment = $order->shipment()->lockForUpdate()->first();
+            if ($shipment && ($shipment->id !== ($data['booking_id'] ?? null) || $shipment->tracking_number !== $data['tracking_number'] || data_get($shipment->metadata, 'booking_status') !== 'booked')) {
                 $this->invalid('tracking_number', 'This order already has a shipment.');
             }
 
-            $shipment = $order->shipment()->create([
+            $attributes = [
                 'courier' => $data['courier'],
                 'tracking_number' => $data['tracking_number'],
                 'status' => 'shipped',
                 'estimated_delivery_at' => $data['estimated_delivery_at'] ?? $order->estimated_delivery_at,
                 'shipped_at' => now(),
-            ]);
+            ];
+            if ($shipment) {
+                $shipment->update([...$attributes, 'metadata' => array_merge($shipment->metadata ?? [], ['booking_status' => 'shipped'])]);
+            } else {
+                $shipment = $order->shipment()->create($attributes);
+            }
             $shipment->events()->create([
                 'status' => 'shipped',
                 'description' => $data['note'] ?? 'Order handed to courier.',
@@ -167,7 +172,7 @@ class OrderLifecycleService
         }, 3);
     }
 
-    public function transition(Order $order, string $status, array $data, int $actorId): Order
+    public function transition(Order $order, string $status, array $data, ?int $actorId): Order
     {
         return DB::transaction(function () use ($order, $status, $data, $actorId) {
             $order = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
@@ -194,7 +199,7 @@ class OrderLifecycleService
                     'description' => $data['note'],
                     'location' => $data['location'] ?? null,
                     'occurred_at' => $data['occurred_at'] ?? now(),
-                    'source' => 'admin',
+                    'source' => $actorId === null ? 'carrier' : 'admin',
                     'created_by' => $actorId,
                 ]);
             }
@@ -211,6 +216,11 @@ class OrderLifecycleService
 
             return $order->fresh();
         }, 3);
+    }
+
+    public function reopenAfterShipmentCancellation(Order $order, int $actorId): void
+    {
+        $this->transitionOrder($order, 'processing', 'Carrier shipment cancelled.', $actorId);
     }
 
     public function buyAgain(Order $order, int $userId, ?array $itemIds = null): Cart
@@ -243,7 +253,7 @@ class OrderLifecycleService
         }, 3);
     }
 
-    private function transitionOrder(Order $order, string $status, ?string $note, int $actorId): void
+    private function transitionOrder(Order $order, string $status, ?string $note, ?int $actorId): void
     {
         $fromStatus = $order->status;
         $order->update(['status' => $status, 'fulfilment_status' => $status]);
@@ -251,7 +261,7 @@ class OrderLifecycleService
             'from_status' => $fromStatus,
             'to_status' => $status,
             'note' => $note,
-            'source' => 'admin',
+            'source' => $actorId === null ? 'system' : 'admin',
             'actor_id' => $actorId,
         ]);
     }
@@ -270,6 +280,10 @@ class OrderLifecycleService
             'country' => $address->country,
             'redstar_city_code' => $address->redstar_city_code,
             'redstar_town_id' => $address->redstar_town_id,
+            'gig_station_id' => $address->gig_station_id,
+            'gig_service_centre_id' => $address->gig_service_centre_id,
+            'latitude' => $address->latitude,
+            'longitude' => $address->longitude,
         ];
     }
 

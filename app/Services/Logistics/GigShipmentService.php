@@ -2,9 +2,12 @@
 
 namespace App\Services\Logistics;
 
+use App\Exceptions\GigLogisticsException;
 use App\Models\Order\Order;
 use App\Models\Order\Shipment;
 use App\Services\Order\OrderLifecycleService;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
@@ -34,10 +37,20 @@ class GigShipmentService
             ]);
         }
 
-        if ($order->shipment()->exists()) {
+        $existing = $order->shipment;
+        if ($existing && data_get($existing->metadata, 'booking_status') === 'booked') {
+            return $this->finalizeBooking($order, $existing, $options, $actorId);
+        }
+        if ($existing && ! in_array(data_get($existing->metadata, 'booking_status'), ['cancelled', 'rejected'], true)) {
             throw ValidationException::withMessages([
-                'order' => ['This order already has a shipment.'],
+                'order' => [data_get($existing->metadata, 'booking_status') === 'booking'
+                    ? 'A GIG booking is pending confirmation. Check the carrier before retrying.'
+                    : 'This order already has a shipment.'],
             ]);
+        }
+
+        if ($order->items->isEmpty()) {
+            throw ValidationException::withMessages(['order' => ['The order has no items to ship.']]);
         }
 
         $address = $order->shipping_address ?? [];
@@ -53,8 +66,16 @@ class GigShipmentService
         }
 
         $location = $this->gig->resolveLocation($receiverStationId, $receiverCentreId);
-        $receiverLat = (float) ($address['latitude'] ?? $order->shippingAddress?->latitude ?? $location['latitude'] ?? 6.451);
-        $receiverLng = (float) ($address['longitude'] ?? $order->shippingAddress?->longitude ?? $location['longitude'] ?? 3.4844);
+        $pickupType = (int) ($order->checkoutQuote?->shipping_snapshot['pickup_type'] ?? GigLogisticsService::PICKUP_HOME_DELIVERY);
+        $isPickup = $pickupType === GigLogisticsService::PICKUP_SERVICE_CENTRE;
+        if (! $location || ($isPickup && ! $receiverCentreId)) {
+            throw ValidationException::withMessages(['shipping_address' => ['A valid GIG delivery location is required.']]);
+        }
+        $receiverLat = $isPickup ? $location['latitude'] : ($address['latitude'] ?? $order->shippingAddress?->latitude ?? $location['latitude']);
+        $receiverLng = $isPickup ? $location['longitude'] : ($address['longitude'] ?? $order->shippingAddress?->longitude ?? $location['longitude']);
+        if ($receiverLat === null || $receiverLng === null) {
+            throw new GigLogisticsException('GIG Logistics did not provide coordinates for this delivery location.');
+        }
 
         $receiverAddress = trim(implode(', ', array_filter([
             $address['line1'] ?? null,
@@ -62,6 +83,10 @@ class GigShipmentService
             $address['city'] ?? null,
             $address['state'] ?? null,
         ])));
+
+        if ($isPickup) {
+            $receiverAddress = $location['service_centre_address'] ?: $location['service_centre_name'];
+        }
 
         $payload = [
             'SenderDetails' => [
@@ -95,6 +120,7 @@ class GigShipmentService
             ],
             'ShipmentDetails' => [
                 'VehicleType' => (int) ($options['vehicle_type'] ?? config('services.gig.default_vehicle_type', 2)),
+                'PickUpOptions' => $pickupType,
                 'IsBatchPickUp' => 0,
                 'IsFromAgility' => 0,
             ],
@@ -114,20 +140,77 @@ class GigShipmentService
             ])->values()->all(),
         ];
 
-        $response = $this->gig->createPreshipment($payload);
-        $waybill = $this->extractWaybill($response);
-
-        $shippedOrder = $this->lifecycle->ship($order, [
-            'courier' => 'gig',
+        $this->gig->login();
+        $booking = $this->reserveBooking($order, (bool) ($options['force_retry'] ?? false));
+        try {
+            $response = $this->gig->createPreshipment($payload);
+            $waybill = $this->extractWaybill($response);
+        } catch (GigLogisticsException $exception) {
+            if (in_array($exception->getCode(), [400, 401, 403, 422], true)) {
+                $booking->update(['metadata' => array_merge($booking->metadata ?? [], [
+                    'booking_status' => 'rejected',
+                    'booking_error' => $exception->getMessage(),
+                ])]);
+            } else {
+                $booking->update(['metadata' => array_merge($booking->metadata ?? [], [
+                    'booking_error' => $exception->getMessage(),
+                    'booking_failed_at' => now()->toIso8601String(),
+                ])]);
+            }
+            throw $exception;
+        } catch (RuntimeException $exception) {
+            $booking->update(['metadata' => array_merge($booking->metadata ?? [], [
+                'booking_status' => 'rejected',
+                'booking_error' => $exception->getMessage(),
+            ])]);
+            throw $exception;
+        }
+        $booking->update([
             'tracking_number' => $waybill,
+            'metadata' => array_merge($booking->metadata ?? [], ['booking_status' => 'booked', 'carrier_response' => $response]),
+        ]);
+
+        return $this->finalizeBooking($order, $booking, $options, $actorId);
+    }
+
+    private function reserveBooking(Order $order, bool $forceRetry = false): Shipment
+    {
+        return DB::transaction(function () use ($order, $forceRetry): Shipment {
+            $locked = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $previous = $locked->shipment()->lockForUpdate()->first();
+            $rebookableStatuses = $forceRetry ? ['cancelled', 'rejected', 'booking'] : ['cancelled', 'rejected'];
+            if (! in_array($locked->status, ['confirmed', 'processing'], true) || $locked->payment_status !== 'paid'
+                || $locked->shipping_address !== $order->shipping_address
+                || ($previous && ! in_array(data_get($previous->metadata, 'booking_status'), $rebookableStatuses, true))) {
+                throw ValidationException::withMessages(['order' => ['This order is already booked or cannot be shipped.']]);
+            }
+
+            $history = data_get($previous?->metadata, 'previous_bookings', []);
+            if ($previous && data_get($previous->metadata, 'booking_status') === 'cancelled') {
+                $history[] = ['tracking_number' => $previous->tracking_number, 'cancel_response' => data_get($previous->metadata, 'cancel_response')];
+            }
+
+            return $locked->shipment()->updateOrCreate([], [
+                'courier' => 'gig',
+                'tracking_number' => 'booking-'.Str::uuid(),
+                'status' => 'exception',
+                'shipped_at' => now(),
+                'delivered_at' => null,
+                'metadata' => ['booking_status' => 'booking', 'previous_bookings' => $history],
+            ]);
+        });
+    }
+
+    private function finalizeBooking(Order $order, Shipment $booking, array $options, int $actorId): Order
+    {
+        return $this->lifecycle->ship($order, [
+            'booking_id' => $booking->id,
+            'courier' => 'gig',
+            'tracking_number' => $booking->tracking_number,
             'estimated_delivery_at' => $options['estimated_delivery_at'] ?? null,
             'location' => $options['location'] ?? (string) config('services.gig.sender_locality', 'Lagos'),
             'note' => $options['note'] ?? 'Dispatched to GIG Logistics.',
         ], $actorId);
-
-        $shippedOrder->shipment?->update(['metadata' => $response]);
-
-        return $shippedOrder->fresh();
     }
 
     /**
@@ -143,17 +226,43 @@ class GigShipmentService
     /**
      * @return array<string, mixed>
      */
-    public function cancel(Order $order, string $reason = 'Cancelled by admin'): array
+    public function cancel(Order $order, int $actorId): array
     {
-        $shipment = $this->requireGigShipment($order);
-        $result = $this->gig->cancelPreshipment($shipment->tracking_number, $reason);
+        $order->loadMissing('shipment');
+        $initialShipment = $this->requireGigShipment($order);
+        if (data_get($initialShipment->metadata, 'booking_status') === 'cancelled') {
+            return $initialShipment->metadata['cancel_response'] ?? [];
+        }
+        if (! in_array($order->status, ['shipped', 'in_transit', 'confirmed', 'processing'], true)) {
+            throw ValidationException::withMessages(['order' => ['This shipment can no longer be cancelled.']]);
+        }
 
-        $shipment->update([
-            'status' => 'cancelled',
-            'metadata' => array_merge($shipment->metadata ?? [], ['cancel_response' => $result]),
-        ]);
+        // Perform external carrier cancellation outside the database row lock.
+        $trackingNumber = $initialShipment->tracking_number;
+        $result = $this->gig->cancelPreshipment($trackingNumber, 'Cancelled by admin');
 
-        return $result;
+        return DB::transaction(function () use ($order, $actorId, $trackingNumber, $result): array {
+            $lockedOrder = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $shipment = $this->requireGigShipment($lockedOrder);
+            if (data_get($shipment->metadata, 'booking_status') === 'cancelled') {
+                return $shipment->metadata['cancel_response'] ?? $result;
+            }
+            if ($shipment->tracking_number !== $trackingNumber) {
+                throw ValidationException::withMessages(['order' => ['Shipment tracking number changed during cancellation.']]);
+            }
+
+            $shipment->update([
+                'status' => 'exception',
+                'metadata' => array_merge($shipment->metadata ?? [], ['booking_status' => 'cancelled', 'cancel_response' => $result]),
+            ]);
+            $shipment->events()->create([
+                'status' => 'cancelled', 'description' => 'GIG shipment cancelled.', 'occurred_at' => now(),
+                'source' => 'admin', 'created_by' => $actorId,
+            ]);
+            $this->lifecycle->reopenAfterShipmentCancellation($lockedOrder, $actorId);
+
+            return $result;
+        });
     }
 
     /**
@@ -169,7 +278,7 @@ class GigShipmentService
     private function requireGigShipment(Order $order): Shipment
     {
         $shipment = $order->shipment;
-        if (! $shipment || $shipment->courier !== 'gig' || ! $shipment->tracking_number) {
+        if (! $shipment || $shipment->courier !== 'gig' || ! $shipment->tracking_number || in_array(data_get($shipment->metadata, 'booking_status'), ['booking', 'rejected'], true)) {
             throw new RuntimeException('Order does not have a GIG Logistics shipment.');
         }
 

@@ -170,7 +170,7 @@ class OrderController extends BaseController
                 return $this->success($redStarShipments->cancel($order), 'Red Star shipment cancelled.');
             }
 
-            return $this->success($gigShipments->cancel($order), 'GIG Logistics shipment cancelled.');
+            return $this->success($gigShipments->cancel($order, (int) auth('api')->id()), 'GIG Logistics shipment cancelled.');
         } catch (RuntimeException $exception) {
             return $this->error($exception->getMessage(), 502);
         }

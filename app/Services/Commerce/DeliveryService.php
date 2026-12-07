@@ -52,7 +52,7 @@ class DeliveryService
         ?string $method = null,
     ): array {
         $cart->loadMissing(['items.product.sources', 'items.variant']);
-        $subtotal = $cart->items->sum(fn ($item) => (float) ($item->variant?->price ?? $item->product->effectivePrice()) * $item->quantity);
+        $subtotal = $cart->items->sum(fn ($item) => (float) ($item->variant ? $item->variant->effectivePrice($item->product) : $item->product->effectivePrice()) * $item->quantity);
         $weightKg = $this->weightKg($cart->items);
 
         return $this->optionsForSubtotal(

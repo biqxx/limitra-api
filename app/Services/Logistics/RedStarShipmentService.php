@@ -128,8 +128,11 @@ class RedStarShipmentService
         $result = $this->redStar->cancelShipment($shipment->tracking_number);
 
         $shipment->update([
-            'status' => 'cancelled',
-            'metadata' => array_merge($shipment->metadata ?? [], ['cancel_response' => $result]),
+            'status' => 'exception',
+            'metadata' => array_merge($shipment->metadata ?? [], [
+                'booking_status' => 'cancelled',
+                'cancel_response' => $result,
+            ]),
         ]);
 
         return $result;

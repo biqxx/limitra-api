@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\ApiErrorCode;
+use App\Exceptions\GigLogisticsException;
 use App\Http\Middleware\EnsureActiveSession;
 use App\Http\Middleware\EnsureAgeVerified;
 use App\Http\Middleware\PermissionMiddleware;
@@ -49,6 +50,18 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->dontReportDuplicates();
+
+        $exceptions->render(function (GigLogisticsException $exception, Request $request) {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            return ApiErrorResponse::make(
+                ApiErrorCode::GatewayError,
+                'Delivery service is temporarily unavailable. Please try again shortly.',
+                502,
+            );
+        });
 
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request, Throwable $e): bool => $request->is('api/*') || $request->expectsJson()

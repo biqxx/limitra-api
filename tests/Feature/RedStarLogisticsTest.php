@@ -7,6 +7,7 @@ use App\Models\Cart\Cart;
 use App\Models\Order\Order;
 use App\Models\Product\Product;
 use App\Models\User;
+use App\Services\Cart\CartService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -121,11 +122,7 @@ class RedStarLogisticsTest extends TestCase
         ]);
 
         $cart = Cart::activeForUser($user->id);
-        $cart->items()->create([
-            'product_id' => $product->id,
-            'quantity' => 1,
-            'unit_price_at_addition' => 25000,
-        ]);
+        app(CartService::class)->add($cart, $product, null, [], 1);
 
         $this->actingAs($user, 'api')
             ->getJson("/api/v1/delivery/options?cart_id={$cart->id}&address_id={$addressId}")
@@ -190,8 +187,8 @@ class RedStarLogisticsTest extends TestCase
             ->postJson("/api/v1/admin/orders/{$order->id}/ship/redstar", [])
             ->assertOk()
             ->assertJsonPath('data.status', 'shipped')
-            ->assertJsonPath('data.shipment.courier', 'redstar')
-            ->assertJsonPath('data.shipment.tracking_number', 'RSW-998877');
+            ->assertJsonPath('data.tracking.courier', 'redstar')
+            ->assertJsonPath('data.tracking.tracking_number', 'RSW-998877');
 
         $this->actingAs($admin, 'api')
             ->getJson("/api/v1/admin/orders/{$order->id}/waybill")

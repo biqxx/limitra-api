@@ -7,6 +7,7 @@ use App\Models\Cart\Cart;
 use App\Services\Cart\CartIdentityService;
 use App\Services\Commerce\DeliveryService;
 use App\Services\Logistics\GigLogisticsService;
+use App\Services\Logistics\RedStarService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use RuntimeException;
@@ -18,9 +19,11 @@ class DeliveryController extends BaseController
         $data = $request->validate([
             'cart_id' => ['required', 'integer', 'exists:carts,id'],
             'address_id' => ['nullable', 'integer', 'exists:addresses,id'],
-            'gig_station_id' => ['required_without:address_id', 'integer', 'min:1'],
+            'gig_station_id' => ['nullable', 'integer', 'min:1'],
+            'redstar_city_code' => ['nullable', 'string', 'max:20'],
+            'redstar_town_id' => ['nullable', 'integer', 'min:1'],
             'gig_service_centre_id' => ['nullable', 'integer', 'min:1'],
-            'pickup_type' => ['nullable', 'integer', 'in:0,1'],
+            'pickup_type' => ['nullable', 'integer', 'min:0'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
             'country' => ['nullable', 'string', 'size:2'],
@@ -34,17 +37,10 @@ class DeliveryController extends BaseController
         if (isset($data['address_id'])) {
             $address = Address::findOrFail($data['address_id']);
             abort_unless(auth('api')->check() && $address->user_id === auth('api')->id(), 403);
-            $data['country'] = $address->country;
-            $data['state'] = $address->state;
-            $data['city'] = $address->city;
-            $data['gig_station_id'] = $address->gig_station_id;
-            $data['gig_service_centre_id'] = $address->gig_service_centre_id;
-            $data['latitude'] = $address->latitude;
-            $data['longitude'] = $address->longitude;
         }
 
         try {
-            $options = $delivery->options(
+            $options = isset($address) ? $delivery->forAddress($cart, $address, $data['pickup_type'] ?? null) : $delivery->options(
                 cart: $cart,
                 country: $data['country'] ?? 'NG',
                 state: $data['state'] ?? '',
@@ -54,6 +50,8 @@ class DeliveryController extends BaseController
                 pickupType: isset($data['pickup_type']) ? (int) $data['pickup_type'] : null,
                 latitude: isset($data['latitude']) ? (float) $data['latitude'] : null,
                 longitude: isset($data['longitude']) ? (float) $data['longitude'] : null,
+                redStarCityCode: $data['redstar_city_code'] ?? null,
+                redStarTownId: $data['redstar_town_id'] ?? null,
             );
         } catch (RuntimeException $exception) {
             return $this->error($exception->getMessage(), 502);
@@ -62,10 +60,11 @@ class DeliveryController extends BaseController
         return $this->success($options);
     }
 
-    public function pickupLocations(Request $request, GigLogisticsService $gig): JsonResponse
+    public function pickupLocations(Request $request, GigLogisticsService $gig, RedStarService $redStar): JsonResponse
     {
         $data = $request->validate([
             'station_id' => ['nullable', 'integer', 'min:1'],
+            'city_code' => ['nullable', 'string', 'max:20'],
         ]);
 
         $stationId = isset($data['station_id'])
@@ -73,7 +72,9 @@ class DeliveryController extends BaseController
             : (int) config('services.gig.sender_station_id', 4);
 
         try {
-            return $this->success($gig->serviceCentres($stationId));
+            return $this->success(isset($data['city_code']) && ! isset($data['station_id'])
+                ? $redStar->dropOffLocations($data['city_code'])
+                : $gig->serviceCentres($stationId));
         } catch (RuntimeException $exception) {
             return $this->error($exception->getMessage(), 502);
         }

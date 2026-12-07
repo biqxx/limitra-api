@@ -21,7 +21,12 @@ class DeliverySeeder extends Seeder
         $redstar = DeliveryMethod::updateOrCreate(['code' => 'redstar'], [
             'name' => 'Red Star Express Delivery',
             'type' => 'standard',
-            'description' => 'Doorstep and express centre delivery powered by Red Star Logistics.',
+            'active' => true,
+        ]);
+
+        $gig = DeliveryMethod::updateOrCreate(['code' => 'gig'], [
+            'name' => 'GIG Logistics',
+            'type' => 'standard',
             'active' => true,
         ]);
 
@@ -29,6 +34,12 @@ class DeliverySeeder extends Seeder
             $redstar->id => [
                 'fee' => 0,
                 'estimated_days_min' => 1,
+                'estimated_days_max' => 5,
+                'active' => true,
+            ],
+            $gig->id => [
+                'fee' => 0,
+                'estimated_days_min' => 2,
                 'estimated_days_max' => 5,
                 'active' => true,
             ],

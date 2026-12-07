@@ -43,8 +43,8 @@ class PromotionService
         }
 
         $discount = match ($promotion->type) {
-            'percentage' => $eligibleSubtotal * ((float) $promotion->value / 100),
-            'fixed' => min($eligibleSubtotal, (float) $promotion->value),
+            'percentage' => min($eligibleSubtotal, $eligibleSubtotal * (min(100.0, max(0.0, (float) $promotion->value)) / 100)),
+            'fixed' => min($eligibleSubtotal, max(0.0, (float) $promotion->value)),
             default => 0,
         };
         if ($promotion->maximum_discount !== null) {

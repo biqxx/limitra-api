@@ -48,29 +48,38 @@ class CartService
     public function merge(Cart $guestCart, Cart $userCart): Cart
     {
         return DB::transaction(function () use ($guestCart, $userCart): Cart {
-            $guestCart->load(['items.product', 'items.variant']);
+            $lockedGuest = Cart::whereKey($guestCart->id)->lockForUpdate()->first();
+            if (! $lockedGuest || $lockedGuest->status !== 'active') {
+                return $this->fresh($userCart);
+            }
 
-            foreach ($guestCart->items as $guestItem) {
+            $lockedGuest->load(['items.product', 'items.variant']);
+
+            foreach ($lockedGuest->items as $guestItem) {
+                if (! $guestItem->product) {
+                    continue;
+                }
+
                 try {
-                    [, , , $stock] = $this->selection(
+                    [$variant, $options, , $stock] = $this->selection(
                         $guestItem->product,
                         $guestItem->variant_id,
                         $guestItem->selected_options ?? []
                     );
-                    $lineKey = $this->lineKey($guestItem->product_id, $guestItem->variant_id, $guestItem->selected_options ?? []);
+                    $lineKey = $this->lineKey($guestItem->product_id, $variant?->id, $options);
                     $existingQuantity = (int) $userCart->items()->where('line_key', $lineKey)->value('quantity');
                     $quantity = min($guestItem->quantity, max(0, $stock - $existingQuantity));
 
                     if ($quantity > 0) {
-                        $this->add($userCart, $guestItem->product, $guestItem->variant_id, $guestItem->selected_options ?? [], $quantity);
+                        $this->add($userCart, $guestItem->product, $variant?->id, $options, $quantity);
                     }
                 } catch (ValidationException) {
                     // Unavailable guest lines are intentionally not copied.
                 }
             }
 
-            $guestCart->items()->delete();
-            $guestCart->update([
+            $lockedGuest->items()->delete();
+            $lockedGuest->update([
                 'status' => 'checked_out',
                 'merged_at' => now(),
                 'guest_token_hash' => null,

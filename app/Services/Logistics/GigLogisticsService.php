@@ -2,23 +2,28 @@
 
 namespace App\Services\Logistics;
 
+use App\Exceptions\GigLogisticsException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
-use RuntimeException;
 
 class GigLogisticsService
 {
-    public const PICKUP_HOME_DELIVERY = 1;
+    public const PICKUP_HOME_DELIVERY = 0;
 
-    public const PICKUP_SERVICE_CENTRE = 0;
+    public const PICKUP_SERVICE_CENTRE = 1;
 
-    private const TOKEN_CACHE_KEY = 'gig:auth:access_token';
+    private function cachePrefix(): string
+    {
+        return 'gig:'.hash('sha256', config('services.gig.base_url').'|'.config('services.gig.email'));
+    }
 
     public function login(bool $forceRefresh = false): string
     {
+        $cacheKey = $this->cachePrefix().':auth:access_token';
         if (! $forceRefresh) {
-            $cached = Cache::get(self::TOKEN_CACHE_KEY);
+            $cached = Cache::get($cacheKey);
             if (is_string($cached) && $cached !== '') {
                 return $cached;
             }
@@ -28,27 +33,31 @@ class GigLogisticsService
         $password = (string) config('services.gig.password');
 
         if ($email === '' || $password === '') {
-            throw new RuntimeException('GIG Logistics credentials are not configured.');
+            throw new GigLogisticsException('GIG Logistics credentials are not configured.');
         }
 
-        $response = $this->baseClient()->post('/login', [
-            'email' => $email,
-            'password' => $password,
-        ]);
+        try {
+            $response = $this->baseClient()->post('/login', [
+                'email' => $email,
+                'password' => $password,
+            ]);
+        } catch (ConnectionException $exception) {
+            throw new GigLogisticsException('GIG Logistics is temporarily unreachable.', previous: $exception);
+        }
 
         if (! $response->successful()) {
-            throw new RuntimeException('GIG Logistics authentication failed ('.$response->status().').');
+            throw new GigLogisticsException('GIG Logistics authentication failed ('.$response->status().').');
         }
 
         $body = $response->json();
         $token = $body['data']['access-token'] ?? $body['access-token'] ?? null;
 
         if (! is_string($token) || $token === '') {
-            throw new RuntimeException('GIG Logistics login response did not include an access token.');
+            throw new GigLogisticsException('GIG Logistics login response did not include an access token.');
         }
 
         Cache::put(
-            self::TOKEN_CACHE_KEY,
+            $cacheKey,
             $token,
             max(60, (int) config('services.gig.token_cache_ttl', 43200)),
         );
@@ -63,7 +72,7 @@ class GigLogisticsService
     {
         $ttl = (int) config('services.gig.location_cache_ttl', 86400);
 
-        return Cache::remember('gig:local_stations', $ttl, function (): array {
+        return Cache::remember($this->cachePrefix().':local_stations', $ttl, function (): array {
             $rows = $this->request('get', '/localstations/get')['data'] ?? [];
             if (! is_array($rows)) {
                 return [];
@@ -93,7 +102,7 @@ class GigLogisticsService
     {
         $ttl = (int) config('services.gig.location_cache_ttl', 86400);
 
-        return Cache::remember("gig:service_centres:{$stationId}", $ttl, function () use ($stationId): array {
+        return Cache::remember($this->cachePrefix().":service_centres:{$stationId}", $ttl, function () use ($stationId): array {
             $rows = $this->request('get', '/servicecentresbystation', ['StationId' => $stationId])['data'] ?? [];
             if (! is_array($rows)) {
                 return [];
@@ -165,8 +174,9 @@ class GigLogisticsService
             'state_name' => $station['state_name'] ?: $station['name'],
             'service_centre_id' => $centre['id'] ?? null,
             'service_centre_name' => $centre['name'] ?? null,
-            'latitude' => $lat ?? (float) config('services.gig.sender_latitude', 6.451),
-            'longitude' => $lng ?? (float) config('services.gig.sender_longitude', 3.4844),
+            'service_centre_address' => $centre['address'] ?? null,
+            'latitude' => $lat,
+            'longitude' => $lng,
         ];
     }
 
@@ -185,22 +195,35 @@ class GigLogisticsService
     ): array {
         $effectiveWeight = max(0.5, round($weightKg ?? (float) config('services.gig.default_weight_kg', 1.0), 2));
         $effectivePickup = $pickupOptions ?? (int) config('services.gig.default_pickup_options', self::PICKUP_HOME_DELIVERY);
+        if (! in_array($effectivePickup, [self::PICKUP_HOME_DELIVERY, self::PICKUP_SERVICE_CENTRE], true)) {
+            throw new GigLogisticsException('GIG Logistics pickup option is invalid.');
+        }
         $senderStationId = (int) config('services.gig.sender_station_id', 4);
         $vehicleType = (int) config('services.gig.default_vehicle_type', 2);
         $specialPackageId = (int) config('services.gig.default_special_package_id', 0);
 
         $location = $this->resolveLocation($receiverStationId, $receiverServiceCentreId);
-        $receiverLat = $latitude ?? $location['latitude'] ?? (float) config('services.gig.sender_latitude', 6.451);
-        $receiverLng = $longitude ?? $location['longitude'] ?? (float) config('services.gig.sender_longitude', 3.4844);
+        if (! $location || ($effectivePickup === self::PICKUP_SERVICE_CENTRE && ! $receiverServiceCentreId)) {
+            throw new GigLogisticsException('A valid GIG delivery location is required.');
+        }
+        $receiverLat = $effectivePickup === self::PICKUP_SERVICE_CENTRE ? $location['latitude'] : ($latitude ?? $location['latitude']);
+        $receiverLng = $effectivePickup === self::PICKUP_SERVICE_CENTRE ? $location['longitude'] : ($longitude ?? $location['longitude']);
+
+        if ($receiverLat === null || $receiverLng === null) {
+            throw new GigLogisticsException('GIG Logistics did not provide coordinates for this delivery location.');
+        }
 
         $cacheKey = sprintf(
-            'gig:fee:%d:%d:%s:%d:%s:%s',
+            $this->cachePrefix().':fee:%d:%d:%d:%d:%s:%d:%s:%s:%s',
             $senderStationId,
             $receiverStationId,
+            $receiverServiceCentreId ?? 0,
+            $vehicleType,
             number_format($effectiveWeight, 2, '.', ''),
             $effectivePickup,
             number_format($receiverLat, 4, '.', ''),
             number_format($receiverLng, 4, '.', ''),
+            hash('sha256', json_encode([$specialPackageId, $items], JSON_THROW_ON_ERROR)),
         );
 
         $ttl = (int) config('services.gig.fee_cache_ttl', 3600);
@@ -245,10 +268,13 @@ class GigLogisticsService
 
             $response = $this->request('post', '/price/v3', $payload);
             $data = $response['data'] ?? [];
-            $fee = (float) ($data['GrandTotal'] ?? $data['DeliveryPrice'] ?? 0);
+            $fee = $data['GrandTotal'] ?? $data['DeliveryPrice'] ?? null;
+            if (! is_numeric($fee) || ! is_finite((float) $fee) || (float) $fee < 0) {
+                throw new GigLogisticsException('GIG Logistics did not return a valid delivery price.');
+            }
 
             return [
-                'fee' => round(max(0, $fee), 2),
+                'fee' => round((float) $fee, 2),
                 'raw' => $response,
             ];
         });
@@ -306,24 +332,36 @@ class GigLogisticsService
 
         if (! $response->successful()) {
             $msg = $response->json('message') ?: 'GIG Logistics request failed.';
-            throw new RuntimeException("{$msg} ({$response->status()})");
+            throw new GigLogisticsException("{$msg} ({$response->status()})", $response->status());
         }
 
-        return $response->json() ?? [];
+        $body = $response->json();
+        if (! is_array($body) || ($body['success'] ?? true) === false) {
+            throw new GigLogisticsException('GIG Logistics returned an invalid or unsuccessful response.');
+        }
+
+        return $body;
     }
 
     private function sendWithToken(string $token, string $method, string $path, array $payload)
     {
         $client = $this->baseClient()->withHeaders(['access-token' => $token]);
 
-        return $method === 'get'
-            ? $client->get($path, $payload)
-            : $client->post($path, $payload);
+        try {
+            return $method === 'get' ? $client->get($path, $payload) : $client->post($path, $payload);
+        } catch (ConnectionException $exception) {
+            throw new GigLogisticsException('GIG Logistics is temporarily unreachable.', previous: $exception);
+        }
     }
 
     private function baseClient(): PendingRequest
     {
-        return Http::baseUrl(rtrim((string) config('services.gig.base_url'), '/'))
+        $baseUrl = rtrim((string) config('services.gig.base_url'), '/');
+        if ($baseUrl === '') {
+            throw new GigLogisticsException('GIG Logistics endpoint is not configured.');
+        }
+
+        return Http::baseUrl($baseUrl)
             ->acceptJson()
             ->asJson()
             ->timeout((int) config('services.gig.timeout', 15));

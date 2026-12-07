@@ -19,23 +19,8 @@ use UnexpectedValueException;
 class SupplierProductImportService
 {
     public function __construct(
-        private readonly SupplierServiceClient $client,
         private readonly ProductPricingService $pricing,
     ) {}
-
-    public function import(array $attributes, User $admin): ProductSource
-    {
-        $supplier = $attributes['source'];
-        $externalProductId = $attributes['external_product_id'];
-
-        if ($this->alreadyImported($supplier, $externalProductId)) {
-            throw new DomainException('This supplier product has already been imported.');
-        }
-
-        $supplierProduct = $this->client->details($supplier, $externalProductId);
-
-        return $this->importResolved($attributes, $admin, $supplierProduct);
-    }
 
     /** @param array<string, mixed> $attributes @param array<string, mixed> $supplierProduct */
     public function importResolved(
@@ -198,7 +183,7 @@ class SupplierProductImportService
                 ]);
             }
 
-            if (isset($attributes['discount_percentage'])) {
+            if (isset($attributes['discount_percentage']) && (float) $quote->proposed_price_ngn > 0) {
                 $this->pricing->applyImportDiscount($product, (float) $quote->proposed_price_ngn, (float) $attributes['discount_percentage']);
             }
 

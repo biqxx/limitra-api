@@ -6,7 +6,6 @@ use App\Http\Controllers\Api\BaseController;
 use App\Models\Procurement\SupplierOrder;
 use App\Models\Procurement\SupplierOrderEvent;
 use App\Services\Admin\AuditEventService;
-use App\Services\Sourcing\SupplierServiceClient;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -177,57 +176,5 @@ class SupplierProcurementController extends BaseController
         );
 
         return $this->success($order->fresh()->load('events'), 'Supplier order status updated.');
-    }
-
-    public function sync(SupplierOrder $order, SupplierServiceClient $client): JsonResponse
-    {
-        if (empty($order->external_supplier_order_id)) {
-            return $this->error('No external supplier order ID linked to this order.', 422);
-        }
-
-        try {
-            $data = $client->fetchProcurementStatus($order->supplier, $order->external_supplier_order_id);
-            $rawStatus = strtolower(trim((string) ($data['status'] ?? 'dispatched')));
-            $statusMap = [
-                'in_transit' => 'dispatched',
-                'shipped' => 'dispatched',
-            ];
-            $allowedStatuses = [
-                'pending',
-                'quoted',
-                'purchased',
-                'received_at_warehouse',
-                'in_inspection',
-                'consolidated',
-                'dispatched',
-                'delivered',
-                'cancelled',
-                'refunded',
-            ];
-            $mappedStatus = $statusMap[$rawStatus] ?? $rawStatus;
-            $remoteStatus = in_array($mappedStatus, $allowedStatuses, true)
-                ? $mappedStatus
-                : $order->status;
-
-            $order->update([
-                'status' => $remoteStatus,
-                'tracking_number' => $data['tracking_number'] ?? $order->tracking_number,
-                'carrier' => $data['carrier'] ?? $order->carrier,
-            ]);
-
-            SupplierOrderEvent::create([
-                'supplier_order_id' => $order->id,
-                'status' => $remoteStatus,
-                'description' => $data['status_description'] ?? 'Synced from external supplier browser service.',
-                'location' => $data['current_location'] ?? 'Cross-border logistics line',
-                'source' => 'browser_service',
-                'metadata' => $data,
-                'created_at' => now(),
-            ]);
-
-            return $this->success($order->fresh()->load('events'), 'Synced with supplier service.');
-        } catch (\Throwable $e) {
-            return $this->error('Failed to sync with supplier browser service: '.$e->getMessage(), 502);
-        }
     }
 }

@@ -21,8 +21,6 @@ class SupplierProcurementFulfilmentTest extends TestCase
         parent::setUp();
 
         config(['jwt.secret' => 'test-secret-with-at-least-thirty-two-characters']);
-        config(['services.supplier.base_url' => 'https://supplier.limitra.test']);
-        config(['services.supplier.secret' => 'test-supplier-secret']);
         $this->withoutMiddleware(TrackAnalytics::class);
 
         $this->admin = User::factory()->admin()->create();
@@ -133,45 +131,5 @@ class SupplierProcurementFulfilmentTest extends TestCase
         $showRes->assertOk()
             ->assertJsonCount(2, 'data.events')
             ->assertJsonPath('data.events.0.status', 'received_at_warehouse');
-    }
-
-    public function test_procurement_sync_with_browser_service(): void
-    {
-        $supplierOrder = SupplierOrder::create([
-            'supplier' => '1688',
-            'external_supplier_order_id' => '1688-SYNC-1234',
-            'status' => 'purchased',
-            'procurement_cost_amount' => 300.00,
-            'exchange_rate' => 215.0000,
-            'local_cost_amount' => 64500.00,
-        ]);
-
-        Http::fake([
-            'https://supplier.limitra.test/procurement/1688/orders/1688-SYNC-1234' => Http::response([
-                'success' => true,
-                'data' => [
-                    'status' => 'dispatched',
-                    'status_description' => 'Dispatched via SF Express to Shenzhen air freight terminal.',
-                    'carrier' => 'SF Express',
-                    'tracking_number' => 'SF999888111222',
-                    'current_location' => 'Shenzhen Freight Center',
-                ],
-            ], 200),
-        ]);
-
-        $syncRes = $this->actingAs($this->admin, 'api')
-            ->postJson("/api/v1/admin/procurement/orders/{$supplierOrder->id}/sync");
-
-        $syncRes->assertOk()
-            ->assertJsonPath('data.status', 'dispatched')
-            ->assertJsonPath('data.carrier', 'SF Express')
-            ->assertJsonPath('data.tracking_number', 'SF999888111222');
-
-        $this->assertSame('dispatched', $supplierOrder->fresh()->status);
-        $this->assertDatabaseHas('supplier_order_events', [
-            'supplier_order_id' => $supplierOrder->id,
-            'status' => 'dispatched',
-            'source' => 'browser_service',
-        ]);
     }
 }

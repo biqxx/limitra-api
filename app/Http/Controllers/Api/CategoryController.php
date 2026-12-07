@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Resources\CategoryResource;
-use App\Jobs\RepriceProductSource;
 use App\Models\Product\Category;
 use App\Models\Product\ProductSource;
 use App\Services\Catalog\CatalogCache;
@@ -203,23 +202,7 @@ class CategoryController extends BaseController
             return $this->error('A category with subcategories cannot become a subcategory.', 422);
         }
 
-        $oldMarkup = $category->profit_markup_basis_points;
         $category->update($data);
-
-        if (array_key_exists('profit_markup_basis_points', $data) && $oldMarkup !== $category->profit_markup_basis_points) {
-            ProductSource::query()
-                ->whereHas('product', function ($query) use ($category): void {
-                    $query->where('category_id', $category->id)
-                        ->orWhere('subcategory_id', $category->id);
-                })
-                ->select('id')
-                ->orderBy('id')
-                ->chunkById(100, function ($sources): void {
-                    foreach ($sources as $source) {
-                        RepriceProductSource::dispatch($source->id);
-                    }
-                });
-        }
 
         return $this->success(new CategoryResource($category), 'Category updated.');
     }

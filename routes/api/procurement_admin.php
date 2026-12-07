@@ -18,5 +18,4 @@ Route::middleware(['auth:api', 'active.session', 'permission:procurement.manage'
     ->group(function (): void {
         Route::post('orders', [SupplierProcurementController::class, 'store'])->name('orders.store');
         Route::patch('orders/{order}/status', [SupplierProcurementController::class, 'updateStatus'])->name('orders.status');
-        Route::post('orders/{order}/sync', [SupplierProcurementController::class, 'sync'])->name('orders.sync');
     });

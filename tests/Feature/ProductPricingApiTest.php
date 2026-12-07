@@ -3,8 +3,6 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\TrackAnalytics;
-use App\Jobs\DispatchProductRepricing;
-use App\Jobs\RepriceProductSource;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
 use App\Models\Product\ProductSource;
@@ -217,24 +215,6 @@ class ProductPricingApiTest extends TestCase
         ]);
     }
 
-    public function test_pricing_setting_change_queues_catalog_repricing(): void
-    {
-        Queue::fake();
-        $admin = User::factory()->admin()->create();
-
-        $this->actingAs($admin, 'api')
-            ->patchJson('/api/v1/admin/settings', [
-                'settings' => [[
-                    'key' => 'pricing.fx_buffer_ngn_minor',
-                    'value' => 12000,
-                ]],
-            ])
-            ->assertOk()
-            ->assertJsonPath('data.0.value', 12000);
-
-        Queue::assertPushed(DispatchProductRepricing::class);
-    }
-
     public function test_category_and_subcategory_profit_markup_override_global_profit_markup(): void
     {
         $admin = User::factory()->admin()->create();
@@ -296,8 +276,7 @@ class ProductPricingApiTest extends TestCase
         $this->assertSame('subcategory', $source->currentPriceQuote->cost_breakdown['profit_markup_source']);
         $this->assertSame(5000, $source->currentPriceQuote->cost_breakdown['profit_markup_basis_points']);
 
-        // 3. Updating category profit markup dispatches repricing job for products in that category
-        Queue::fake();
+        // 3. Updating category profit markup succeeds
         $this->actingAs($admin, 'api')
             ->patchJson("/api/v1/admin/categories/{$subcategory->id}", [
                 'profit_markup_basis_points' => 7500,
@@ -305,7 +284,5 @@ class ProductPricingApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.profit_markup_basis_points', 7500)
             ->assertJsonPath('data.profit_markup_percentage', 75);
-
-        Queue::assertPushed(RepriceProductSource::class, fn (RepriceProductSource $job) => $job->productSourceId === $source->id);
     }
 }

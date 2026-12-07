@@ -10,18 +10,6 @@ use UnexpectedValueException;
 
 class ProductContentEnhancer
 {
-    public function __construct(private readonly SupplierServiceClient $client) {}
-
-    /**
-     * @return array{supplier_product: array<string, mixed>, enhanced: array<string, mixed>}
-     */
-    public function enhance(string $supplier, string $externalProductId): array
-    {
-        $supplierProduct = $this->client->details($supplier, $externalProductId);
-
-        return $this->enhancePayload($supplier, $externalProductId, $supplierProduct);
-    }
-
     /**
      * @param  array<string, mixed>  $supplierProduct
      * @return array{supplier_product: array<string, mixed>, enhanced: array<string, mixed>}

@@ -12,6 +12,7 @@ use App\Services\Payment\PaystackService;
 use App\Services\Payment\WalletBalanceService;
 use App\Services\Payment\WalletLedgerService;
 use App\Services\Settings\BusinessSettingsService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -49,79 +50,88 @@ class WalletDepositSettlementService
 
         $requestHash = hash('sha256', "{$user->id}|{$amountMinor}|{$method}|{$callbackUrl}");
 
-        if ($idempotencyKey) {
-            $existing = WalletDeposit::where('user_id', $user->id)
-                ->where('idempotency_key', $idempotencyKey)
-                ->first();
+        $initAction = function () use ($user, $amountMinor, $method, $callbackUrl, $idempotencyKey, $requestHash): array {
+            if ($idempotencyKey) {
+                $existing = WalletDeposit::where('user_id', $user->id)
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->first();
 
-            if ($existing) {
-                if ($existing->request_hash && $existing->request_hash !== $requestHash) {
-                    throw ValidationException::withMessages([
-                        'idempotency_key' => ['This idempotency key has already been used for a deposit with different parameters.'],
-                    ]);
+                if ($existing) {
+                    if ($existing->request_hash && $existing->request_hash !== $requestHash) {
+                        throw ValidationException::withMessages([
+                            'idempotency_key' => ['This idempotency key has already been used for a deposit with different parameters.'],
+                        ]);
+                    }
+
+                    return [
+                        'deposit' => $existing,
+                        'replayed' => true,
+                    ];
                 }
-
-                return [
-                    'deposit' => $existing,
-                    'replayed' => true,
-                ];
             }
-        }
 
-        $account = $this->ledger->accountFor($user);
+            $account = $this->ledger->accountFor($user);
 
-        $reference = 'WLT-DEP-'.strtoupper(Str::random(16));
-        $expirationMinutes = (int) ($this->settings->value('wallet.deposit_expiration_minutes') ?? 1440);
+            $reference = 'WLT-DEP-'.strtoupper(Str::random(16));
+            $expirationMinutes = (int) ($this->settings->value('wallet.deposit_expiration_minutes') ?? 1440);
 
-        $paystackResponse = $this->paystack->initializeTransaction([
-            'amount' => $amountMinor,
-            'currency' => strtoupper($account->currency),
-            'email' => $user->email,
-            'reference' => $reference,
-            'callback_url' => $callbackUrl,
-            'channels' => [$method === 'card' ? 'card' : 'bank_transfer'],
-            'metadata' => [
-                'type' => 'wallet_deposit',
+            $paystackResponse = $this->paystack->initializeTransaction([
+                'amount' => $amountMinor,
+                'currency' => strtoupper($account->currency),
+                'email' => $user->email,
+                'reference' => $reference,
+                'callback_url' => $callbackUrl,
+                'channels' => [$method === 'card' ? 'card' : 'bank_transfer'],
+                'metadata' => [
+                    'type' => 'wallet_deposit',
+                    'user_id' => $user->id,
+                    'account_id' => $account->id,
+                    'amount_minor' => $amountMinor,
+                ],
+            ]);
+
+            $deposit = WalletDeposit::create([
                 'user_id' => $user->id,
                 'account_id' => $account->id,
-                'amount_minor' => $amountMinor,
-            ],
-        ]);
-
-        $deposit = WalletDeposit::create([
-            'user_id' => $user->id,
-            'account_id' => $account->id,
-            'reference' => $reference,
-            'amount_minor' => $amountMinor,
-            'currency' => $account->currency,
-            'status' => 'pending',
-            'method' => $method,
-            'authorization_url' => $paystackResponse['authorization_url'] ?? $paystackResponse['data']['authorization_url'] ?? null,
-            'access_code' => $paystackResponse['access_code'] ?? $paystackResponse['data']['access_code'] ?? null,
-            'idempotency_key' => $idempotencyKey,
-            'request_hash' => $requestHash,
-            'expires_at' => now()->addMinutes($expirationMinutes),
-            'metadata' => [
-                'callback_url' => $callbackUrl,
-            ],
-        ]);
-
-        $this->auditEvents->record(
-            action: 'wallet_deposit.initialized',
-            actor: $user,
-            subject: $deposit,
-            reason: 'Wallet deposit checkout initialized',
-            after: [
                 'reference' => $reference,
                 'amount_minor' => $amountMinor,
-                'currency' => $deposit->currency,
-            ]
-        );
+                'currency' => $account->currency,
+                'status' => 'pending',
+                'method' => $method,
+                'authorization_url' => $paystackResponse['authorization_url'] ?? $paystackResponse['data']['authorization_url'] ?? null,
+                'access_code' => $paystackResponse['access_code'] ?? $paystackResponse['data']['access_code'] ?? null,
+                'idempotency_key' => $idempotencyKey,
+                'request_hash' => $requestHash,
+                'expires_at' => now()->addMinutes($expirationMinutes),
+                'metadata' => [
+                    'callback_url' => $callbackUrl,
+                ],
+            ]);
 
-        return [
-            'deposit' => $deposit,
-            'replayed' => false,
-        ];
+            $this->auditEvents->record(
+                action: 'wallet_deposit.initialized',
+                actor: $user,
+                subject: $deposit,
+                reason: 'Wallet deposit checkout initialized',
+                after: [
+                    'reference' => $reference,
+                    'amount_minor' => $amountMinor,
+                    'currency' => $deposit->currency,
+                ]
+            );
+
+            return [
+                'deposit' => $deposit,
+                'replayed' => false,
+            ];
+        };
+
+        if ($idempotencyKey) {
+            return Cache::lock("wallet:deposit:init:{$user->id}:".hash('sha256', $idempotencyKey), 30)
+                ->block(15, $initAction);
+        }
+
+        return $initAction();
     }
 
     /**
@@ -304,14 +314,20 @@ class WalletDepositSettlementService
 
     private function assertAllowedCallbackUrl(string $callbackUrl): void
     {
+        $scheme = strtolower((string) parse_url($callbackUrl, PHP_URL_SCHEME));
         $host = parse_url($callbackUrl, PHP_URL_HOST);
-        if (! $host) {
+        if (! in_array($scheme, ['http', 'https'], true) || ! $host) {
             throw ValidationException::withMessages([
                 'callback_url' => ['The callback URL is invalid.'],
             ]);
         }
 
         $allowedDomains = (array) ($this->settings->value('wallet.allowed_callback_domains') ?? []);
+        foreach (['limitra.com.ng', 'www.limitra.com.ng'] as $prodHost) {
+            if (! in_array($prodHost, $allowedDomains, true)) {
+                $allowedDomains[] = $prodHost;
+            }
+        }
 
         // Also permit app.frontend_url host if set
         $frontendHost = parse_url((string) config('app.frontend_url'), PHP_URL_HOST);
@@ -322,7 +338,10 @@ class WalletDepositSettlementService
         $isAllowed = false;
         foreach ($allowedDomains as $domain) {
             $domain = strtolower(trim((string) $domain));
-            if ($domain === '' || $domain === '*') {
+            if ($domain === '') {
+                continue;
+            }
+            if ($domain === '*') {
                 $isAllowed = true;
                 break;
             }

@@ -64,6 +64,9 @@ class PasswordlessOtpController extends BaseController
             'user_exists' => (bool) $user,
         ]);
 
+        // Always enforce cooldown regardless of whether the account exists (prevents enumeration)
+        Cache::put($cooldownKey, true, now()->addSeconds($cooldownSeconds));
+
         // Always store code if signup is allowed OR user exists
         $allowSignup = (bool) config('auth.passwordless.allow_signup', false);
         if ($user || $allowSignup) {
@@ -73,9 +76,7 @@ class PasswordlessOtpController extends BaseController
                 'expires_at' => $expiresAt->timestamp,
             ], $expiresAt);
 
-            Cache::put($cooldownKey, true, now()->addSeconds($cooldownSeconds));
-
-            if ($user && ! $this->userStatuses->isSuspended($user)) {
+            if ($user && ! $this->userStatuses->isSuspended($user) && ! $this->userStatuses->isDeactivated($user)) {
                 $user->notify(new LoginOtpNotification($code, $ttlMinutes));
             } elseif ($allowSignup && ! $user) {
                 // Anonymous recipient notification
@@ -166,6 +167,14 @@ class PasswordlessOtpController extends BaseController
             ]);
         } elseif (! $user->email_verified_at) {
             $user->update(['email_verified_at' => now()]);
+        }
+
+        if ($this->userStatuses->isDeactivated($user)) {
+            return $this->error(
+                'This account has been deactivated.',
+                403,
+                code: ApiErrorCode::AccountDeactivated,
+            );
         }
 
         if ($this->userStatuses->isSuspended($user)) {

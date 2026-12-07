@@ -9,17 +9,17 @@ use App\Http\Controllers\Api\PromotionController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware('active.session')->group(function () {
-    Route::get('delivery/options', [DeliveryController::class, 'options'])->name('delivery.options');
-    Route::get('pickup-locations', [DeliveryController::class, 'pickupLocations'])->name('pickup-locations.index');
-    Route::post('promotions/validate', [PromotionController::class, 'validateCode'])->name('promotions.validate');
+    Route::get('delivery/options', [DeliveryController::class, 'options'])->middleware('throttle:60,1')->name('delivery.options');
+    Route::get('pickup-locations', [DeliveryController::class, 'pickupLocations'])->middleware('throttle:60,1')->name('pickup-locations.index');
+    Route::post('promotions/validate', [PromotionController::class, 'validateCode'])->middleware('throttle:20,1')->name('promotions.validate');
 
-    Route::prefix('logistics/gig')->name('logistics.gig.')->group(function (): void {
+    Route::prefix('logistics/gig')->middleware('throttle:60,1')->name('logistics.gig.')->group(function (): void {
         Route::get('stations', [GigLocationController::class, 'stations'])->name('stations');
         Route::get('stations/{stationId}/service-centres', [GigLocationController::class, 'serviceCentres'])->name('service-centres');
         Route::get('pickup-types', [GigLocationController::class, 'pickupTypes'])->name('pickup-types');
     });
 
-    Route::prefix('logistics/redstar')->name('logistics.redstar.')->group(function (): void {
+    Route::prefix('logistics/redstar')->middleware('throttle:60,1')->name('logistics.redstar.')->group(function (): void {
         Route::get('cities', [RedStarLocationController::class, 'cities'])->name('cities');
         Route::get('cities/{code}/towns', [RedStarLocationController::class, 'towns'])->name('towns');
         Route::get('cities/{code}/drop-off-locations', [RedStarLocationController::class, 'dropOffLocations'])->name('drop-off-locations');
@@ -63,5 +63,5 @@ Route::middleware(['auth:api', 'active.session', 'permission:promotions.manage']
 });
 
 Route::middleware(['auth:api', 'active.session'])->group(function () {
-    Route::post('checkout/quote', [CheckoutController::class, 'quote'])->name('checkout.quote');
+    Route::post('checkout/quote', [CheckoutController::class, 'quote'])->middleware('throttle:30,1')->name('checkout.quote');
 });

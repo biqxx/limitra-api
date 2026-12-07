@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Jobs\ProcessPaymentWebhook;
 use App\Models\Payment\PaymentWebhook;
 use App\Services\Payment\PaystackService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -26,16 +27,22 @@ class PaymentWebhookController extends BaseController
             return $this->error('Invalid webhook payload.', 400);
         }
 
-        $webhook = PaymentWebhook::firstOrCreate([
-            'payload_hash' => hash('sha256', $rawPayload),
-        ], [
-            'provider' => 'paystack',
-            'event' => $payload['event'],
-            'reference' => $payload['data']['reference'] ?? $payload['data']['transaction_reference'] ?? null,
-            'payload' => $payload,
-        ]);
+        $payloadHash = hash('sha256', $rawPayload);
 
-        if ($webhook->wasRecentlyCreated || in_array($webhook->status, ['pending', 'failed'], true)) {
+        try {
+            $webhook = PaymentWebhook::firstOrCreate([
+                'payload_hash' => $payloadHash,
+            ], [
+                'provider' => 'paystack',
+                'event' => $payload['event'],
+                'reference' => $payload['data']['reference'] ?? $payload['data']['transaction_reference'] ?? null,
+                'payload' => $payload,
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            $webhook = PaymentWebhook::where('payload_hash', $payloadHash)->firstOrFail();
+        }
+
+        if ($webhook->wasRecentlyCreated || in_array($webhook->status, ['received', 'failed'], true)) {
             ProcessPaymentWebhook::dispatch($webhook->id);
         }
 

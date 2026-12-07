@@ -15,6 +15,7 @@ use App\Models\User\AuthSession;
 use App\Models\User\Profile;
 use App\Notifications\LoginNotification;
 use App\Notifications\VerifyEmailNotification;
+use App\Notifications\WelcomeEmailNotification;
 use App\Services\AffiliateService;
 use App\Services\Auth\AuthSessionManager;
 use App\Services\Auth\PasswordResetService;
@@ -147,7 +148,8 @@ class AuthController extends BaseController
     )]
     public function verifyEmail(VerifyEmailRequest $request): JsonResponse
     {
-        $user = User::where('email', $request->validated('email'))
+        $email = strtolower(trim((string) $request->validated('email')));
+        $user = User::whereRaw('LOWER(email) = ?', [$email])
             ->whereNull('email_verified_at')
             ->first();
 
@@ -194,6 +196,8 @@ class AuthController extends BaseController
                 code: ApiErrorCode::AccountSuspended,
             );
         }
+
+        $user->notify(new WelcomeEmailNotification);
 
         $session = $this->createAuthSession($user, $request, 'Verified device');
         $jwtToken = auth('api')->claims(['sid' => $session->id])->login($user);
@@ -274,6 +278,16 @@ class AuthController extends BaseController
             return $this->error(
                 'Email address not verified. Please check your inbox.',
                 403
+            );
+        }
+
+        if ($this->userStatuses->isDeactivated($user)) {
+            auth('api')->logout();
+
+            return $this->error(
+                'This account has been deactivated.',
+                403,
+                code: ApiErrorCode::AccountDeactivated,
             );
         }
 

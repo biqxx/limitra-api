@@ -9,6 +9,8 @@ use App\Models\Order\Order;
 use App\Models\Order\Shipment;
 use App\Models\Product\Product;
 use App\Models\Product\ProductVariant;
+use App\Models\User;
+use App\Notifications\OrderStatusUpdatedNotification;
 use App\Services\AffiliateService;
 use App\Services\Cart\CartService;
 use App\Services\Commerce\DeliveryService;
@@ -91,6 +93,12 @@ class OrderLifecycleService
                 'actor_id' => $userId,
             ]);
 
+            $orderId = $order->id;
+            $recipientId = $order->user_id;
+            DB::afterCommit(static function () use ($orderId, $recipientId, $reason): void {
+                User::find($recipientId)?->notify(new OrderStatusUpdatedNotification($orderId, 'cancelled', $reason));
+            });
+
             return $order->fresh();
         }, 3);
     }
@@ -168,6 +176,13 @@ class OrderLifecycleService
             ]);
             $this->transitionOrder($order, 'shipped', $data['note'] ?? null, $actorId);
 
+            $orderId = $order->id;
+            $recipientId = $order->user_id;
+            $note = $data['note'] ?? null;
+            DB::afterCommit(static function () use ($orderId, $recipientId, $note): void {
+                User::find($recipientId)?->notify(new OrderStatusUpdatedNotification($orderId, 'shipped', $note));
+            });
+
             return $order->fresh();
         }, 3);
     }
@@ -212,6 +227,15 @@ class OrderLifecycleService
                     $this->microstores->recordOrder($order);
                 }
                 $this->referralRewards->grantForDeliveredOrder($order);
+            }
+
+            if (in_array($status, ['in_transit', 'delivered'], true)) {
+                $orderId = $order->id;
+                $recipientId = $order->user_id;
+                $note = $data['note'] ?? null;
+                DB::afterCommit(static function () use ($orderId, $recipientId, $status, $note): void {
+                    User::find($recipientId)?->notify(new OrderStatusUpdatedNotification($orderId, $status, $note));
+                });
             }
 
             return $order->fresh();

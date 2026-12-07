@@ -10,6 +10,11 @@ class TranscriptRedactionService
 
     private const PHONE_REGEX = '/\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/';
 
+    public function redactCardNumbers(string $text): string
+    {
+        return (string) preg_replace(self::CARD_REGEX, '[CARD_REDACTED]', $text);
+    }
+
     public function redact(string $text): string
     {
         $redacted = preg_replace(self::CARD_REGEX, '[CARD_REDACTED]', $text);

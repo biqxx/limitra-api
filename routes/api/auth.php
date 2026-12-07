@@ -51,10 +51,10 @@ Route::middleware(['auth:api', 'active.session'])->group(function () {
     Route::patch('profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::post('profile/avatar', [ProfileController::class, 'uploadAvatar'])->name('profile.avatar.store');
     Route::delete('profile/avatar', [ProfileController::class, 'deleteAvatar'])->name('profile.avatar.destroy');
-    Route::post('profile/email/verify', [ProfileController::class, 'verifyEmailChange'])->name('profile.email.verify');
+    Route::post('profile/email/verify', [ProfileController::class, 'verifyEmailChange'])->middleware('throttle:10,1')->name('profile.email.verify');
 
     Route::get('account/dashboard', [CustomerAccountController::class, 'dashboard'])->name('account.dashboard');
-    Route::post('account/password/change', [CustomerAccountController::class, 'changePassword'])->name('account.password.change');
+    Route::post('account/password/change', [CustomerAccountController::class, 'changePassword'])->middleware('throttle:10,1')->name('account.password.change');
     Route::get('account/sessions', [CustomerAccountController::class, 'sessions'])->name('account.sessions.index');
     Route::delete('account/sessions/{session}', [CustomerAccountController::class, 'revokeSession'])->name('account.sessions.destroy');
 

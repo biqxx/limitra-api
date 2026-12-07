@@ -11,6 +11,8 @@ use App\Models\IdempotencyKey;
 use App\Models\Order\Order;
 use App\Models\Product\Product;
 use App\Models\Product\ProductVariant;
+use App\Models\User;
+use App\Notifications\OrderConfirmedNotification;
 use App\Services\AffiliateService;
 use App\Services\Commerce\DeliveryService;
 use App\Services\Commerce\PromotionService;
@@ -221,6 +223,10 @@ class OrderCreationService
                 if ($isWalletPaid) {
                     $this->affiliates->recordSales($order);
                     $this->microstores->recordOrder($order);
+                    $orderId = $order->id;
+                    DB::afterCommit(static function () use ($orderId, $userId): void {
+                        User::find($userId)?->notify(new OrderConfirmedNotification($orderId));
+                    });
                 }
                 $record->update([
                     'resource_type' => Order::class,

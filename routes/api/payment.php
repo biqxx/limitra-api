@@ -5,9 +5,9 @@ use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\SavedCardController;
 use Illuminate\Support\Facades\Route;
 
-Route::post('payments/initialize', [PaymentController::class, 'initialize'])->name('payments.initialize');
-Route::get('payments/reference/{reference}/status', [PaymentController::class, 'status'])->name('payments.status');
-Route::post('payments/{payment}/retry', [PaymentController::class, 'retry'])->name('payments.retry');
+Route::post('payments/initialize', [PaymentController::class, 'initialize'])->middleware('throttle:20,1')->name('payments.initialize');
+Route::get('payments/reference/{reference}/status', [PaymentController::class, 'status'])->middleware('throttle:30,1')->name('payments.status');
+Route::post('payments/{payment}/retry', [PaymentController::class, 'retry'])->middleware('throttle:15,1')->name('payments.retry');
 Route::get('payments/{payment}', [PaymentController::class, 'show'])->name('payments.show');
 
 // ── Named saved-card actions ────────────────────────────────────────────────

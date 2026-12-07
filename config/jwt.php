@@ -20,7 +20,7 @@ return [
 
     'required_claims' => ['iss', 'iat', 'exp', 'nbf', 'sub', 'jti'],
 
-    'persistent_claims' => [],
+    'persistent_claims' => ['sid'],
 
     'lock_subject' => true,
 

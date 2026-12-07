@@ -61,7 +61,6 @@ class User extends Authenticatable implements JWTSubject
         'role',
         'referred_by',
         'email_verification_otp',
-        'email_change_otp',
         'email_verification_expires_at',
         'email_verification_sent_at',
         'email_verification_attempts',
@@ -72,6 +71,7 @@ class User extends Authenticatable implements JWTSubject
         'password',
         'remember_token',
         'email_verification_otp',
+        'email_change_otp',
     ];
 
     protected function casts(): array

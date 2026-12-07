@@ -20,6 +20,7 @@ class WebConversationService
     public function __construct(
         private readonly AgentService $agent,
         private readonly AttachmentSecurityScanner $attachmentScanner = new AttachmentSecurityScanner,
+        private readonly TranscriptRedactionService $redactor = new TranscriptRedactionService,
     ) {}
 
     /** @return array{conversation: Conversation, greeting: ConversationMessage, guest_token: ?string} */
@@ -235,6 +236,8 @@ class WebConversationService
                 ]);
             }
 
+            $sanitizedText = $this->redactor->redactCardNumbers((string) $data['text']);
+
             // Check if client message ID was already used
             $existing = ConversationMessage::query()
                 ->where('conversation_id', $conversation->id)
@@ -242,7 +245,7 @@ class WebConversationService
                 ->first();
 
             if ($existing) {
-                if ($existing->role !== 'user' || ! hash_equals((string) $existing->content, (string) $data['text'])) {
+                if ($existing->role !== 'user' || ! hash_equals((string) $existing->content, $sanitizedText)) {
                     throw ValidationException::withMessages([
                         'client_message_id' => ['This client message ID was already used for different content.'],
                     ]);
@@ -274,7 +277,7 @@ class WebConversationService
                 'conversation_id' => $conversation->id,
                 'client_message_id' => $data['client_message_id'],
                 'role' => 'user',
-                'content' => $data['text'],
+                'content' => $sanitizedText,
                 'metadata' => ! empty($metadata) ? $metadata : null,
             ]);
         }, 3);

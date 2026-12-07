@@ -5,6 +5,8 @@ namespace App\Services\Payment;
 use App\Exceptions\PaymentGatewayException;
 use App\Models\Commerce\PromotionRedemption;
 use App\Models\Payment\Payment;
+use App\Models\User;
+use App\Notifications\OrderConfirmedNotification;
 use App\Services\AffiliateService;
 use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Order\InventoryReservationService;
@@ -69,9 +71,11 @@ class PaymentSettlementService
                     $attributes['cancelled_at'] = null;
                     $attributes['cancellation_code'] = null;
                     $attributes['cancellation_reason'] = null;
-                } elseif ($order->cancellation_code === InventoryReservationService::EXPIRY_CANCELLATION_CODE) {
+                } elseif ($order->status === 'cancelled') {
                     $attributes['cancellation_code'] = InventoryReservationService::LATE_PAYMENT_CANCELLATION_CODE;
-                    $attributes['cancellation_reason'] = 'Payment succeeded after the reservation expired, but inventory is unavailable. Refund required.';
+                    $attributes['cancellation_reason'] = $order->cancellation_code === InventoryReservationService::EXPIRY_CANCELLATION_CODE
+                        ? 'Payment succeeded after the reservation expired, but inventory is unavailable. Refund required.'
+                        : 'Payment succeeded after the order was already cancelled. Automatic refund initiated.';
                 }
 
                 $order->update($attributes);
@@ -89,6 +93,11 @@ class PaymentSettlementService
                     }
                     $this->affiliates->recordSales($order);
                     $this->microstores->recordOrder($order);
+                    $orderId = $order->id;
+                    $recipientUserId = $order->user_id;
+                    DB::afterCommit(static function () use ($orderId, $recipientUserId): void {
+                        User::find($recipientUserId)?->notify(new OrderConfirmedNotification($orderId));
+                    });
                 }
 
                 if ($fromStatus !== $order->status || $requiresLatePaymentRefund) {

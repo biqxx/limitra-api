@@ -207,7 +207,8 @@ class AuthController extends BaseController
     public function resendVerification(ResendVerificationRequest $request): JsonResponse
     {
         $message = 'If an unverified account exists for this email, a new verification code has been sent.';
-        $user = User::where('email', $request->validated('email'))
+        $email = strtolower(trim((string) $request->validated('email')));
+        $user = User::whereRaw('LOWER(email) = ?', [$email])
             ->whereNull('email_verified_at')
             ->first();
 
@@ -256,6 +257,7 @@ class AuthController extends BaseController
     public function login(LoginRequest $request): JsonResponse
     {
         $credentials = $request->only('email', 'password');
+        $credentials['email'] = strtolower(trim((string) ($credentials['email'] ?? '')));
 
         if (! $jwtToken = auth('api')->attempt($credentials)) {
             return $this->error('Invalid credentials.', 401);
@@ -433,8 +435,8 @@ class AuthController extends BaseController
     )]
     public function forgotPassword(ForgotPasswordRequest $request): JsonResponse
     {
-        $email = $request->validated('email');
-        $user = User::where('email', $email)->first();
+        $email = strtolower(trim((string) $request->validated('email')));
+        $user = User::whereRaw('LOWER(email) = ?', [$email])->first();
 
         // Always return the same response so callers cannot discover whether
         // an email address belongs to an account.

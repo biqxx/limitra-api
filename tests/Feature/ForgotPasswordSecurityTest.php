@@ -36,7 +36,7 @@ class ForgotPasswordSecurityTest extends TestCase
         ]);
 
         $knownResponse = $this->postJson('/api/v1/forgot-password', [
-            'email' => $user->email,
+            'email' => 'Known@example.com',
         ]);
 
         $unknownResponse = $this->postJson('/api/v1/forgot-password', [

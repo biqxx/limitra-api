@@ -54,7 +54,7 @@ class PasswordlessOtpController extends BaseController
         $code = (string) random_int(100_000, 999_999);
         $expiresAt = now()->addMinutes($ttlMinutes);
 
-        $user = User::query()->where('email', $email)->first();
+        $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
 
         // Audit without storing the plaintext OTP
         $maskedEmail = Str::mask($email, '*', 2, max(1, (int) strpos($email, '@') - 2));
@@ -93,6 +93,10 @@ class PasswordlessOtpController extends BaseController
 
     public function verifyOtp(Request $request): JsonResponse
     {
+        if (! $request->filled('code') && $request->filled('otp')) {
+            $request->merge(['code' => $request->input('otp')]);
+        }
+
         $validated = $request->validate([
             'email' => ['required', 'string', 'email', 'max:255'],
             'code' => ['required', 'string', 'size:6'],
@@ -144,7 +148,7 @@ class PasswordlessOtpController extends BaseController
         // Successfully verified - single use
         Cache::forget($cacheKey);
 
-        $user = User::query()->where('email', $email)->first();
+        $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
         $allowSignup = (bool) config('auth.passwordless.allow_signup', false);
 
         if (! $user) {

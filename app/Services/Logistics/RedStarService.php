@@ -282,8 +282,17 @@ class RedStarService
         return is_array($decoded) ? $decoded : ['value' => $decoded];
     }
 
+    public function isEnabled(): bool
+    {
+        return (bool) config('services.redstar.enabled', false);
+    }
+
     private function client(): PendingRequest
     {
+        if (! $this->isEnabled()) {
+            throw new RuntimeException('Red Star Logistics is disabled.');
+        }
+
         $baseUrl = trim((string) config('services.redstar.base_url', ''));
         if ($baseUrl === '') {
             throw new RuntimeException('Red Star Logistics is not configured.');

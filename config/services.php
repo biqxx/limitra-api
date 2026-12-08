@@ -41,6 +41,7 @@ return [
     ],
 
     'redstar' => [
+        'enabled' => filter_var(env('REDSTAR_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
         'base_url' => env('REDSTAR_BASE_URL'),
         'api_key' => env('REDSTAR_API_KEY'),
         'timeout' => ($v = env('REDSTAR_TIMEOUT')) !== null && $v !== '' ? (int) $v : 15,

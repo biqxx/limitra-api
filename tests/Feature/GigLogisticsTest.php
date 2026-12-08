@@ -22,6 +22,7 @@ class GigLogisticsTest extends TestCase
 
     public function test_checkout_lists_eligible_carriers_and_gig_modes_independently(): void
     {
+        config(['services.redstar.enabled' => true]);
         $gig = $this->mock(GigLogisticsService::class);
         $gig->shouldReceive('calculateDeliveryFee')->with(14, 37, 1.0, 0, null, null)->twice()->andReturn(['fee' => 3000]);
         $gig->shouldReceive('calculateDeliveryFee')->with(14, 37, 1.0, 1, null, null)->twice()->andReturn(['fee' => 2000]);

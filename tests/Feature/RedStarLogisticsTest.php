@@ -23,6 +23,7 @@ class RedStarLogisticsTest extends TestCase
 
         config([
             'jwt.secret' => 'test-secret-with-at-least-thirty-two-characters',
+            'services.redstar.enabled' => true,
             'services.redstar.base_url' => 'http://redstar.test',
             'services.redstar.api_key' => 'test-redstar-key',
             'services.redstar.sender_city' => 'LOS',
@@ -194,5 +195,30 @@ class RedStarLogisticsTest extends TestCase
             ->getJson("/api/v1/admin/orders/{$order->id}/waybill")
             ->assertOk()
             ->assertJsonPath('data.waybillNumber', 'RSW-998877');
+    }
+
+    public function test_redstar_is_blocked_when_disabled(): void
+    {
+        config(['services.redstar.enabled' => false]);
+        Http::preventStrayRequests();
+
+        $this->getJson('/api/v1/logistics/redstar/cities')
+            ->assertStatus(503);
+
+        $this->getJson('/api/v1/delivery/pickup-locations?city_code=LOS')
+            ->assertStatus(503);
+
+        $options = app(\App\Services\Commerce\DeliveryService::class)->optionsForSubtotal(
+            subtotal: 5000,
+            currency: 'NGN',
+            country: 'NG',
+            state: 'Lagos',
+            city: 'Ikeja',
+            redStarCityCode: 'LOS',
+            redStarTownId: 10,
+            method: 'redstar',
+        );
+
+        $this->assertSame([], $options);
     }
 }

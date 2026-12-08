@@ -319,7 +319,7 @@ class AddressController extends BaseController
 
     private function mapLegacyAddress(array $data): array
     {
-        if (empty($data['redstar_city_code']) || empty($data['redstar_town_id'])) {
+        if (! $this->redStar->isEnabled() || empty($data['redstar_city_code']) || empty($data['redstar_town_id'])) {
             throw ValidationException::withMessages(['gig_station_id' => ['Select a GIG Logistics station.']]);
         }
         $location = $this->redStar->resolveLocation($data['redstar_city_code'], (int) $data['redstar_town_id']);

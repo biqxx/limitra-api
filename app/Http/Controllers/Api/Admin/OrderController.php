@@ -127,6 +127,10 @@ class OrderController extends BaseController
 
     public function shipRedStar(Request $request, Order $order, RedStarShipmentService $redStarShipments): JsonResponse
     {
+        if (! config('services.redstar.enabled', false)) {
+            return $this->error('Red Star Logistics is disabled.', 422);
+        }
+
         $data = $request->validate([
             'packaging' => ['nullable', 'string', 'max:100'],
             'box_and_crating' => ['nullable', 'string', 'max:100'],

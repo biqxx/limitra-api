@@ -145,6 +145,37 @@ class PasswordlessAndSocialAuthTest extends TestCase
         $this->assertFalse(Cache::has($cacheKey));
     }
 
+    public function test_passwordless_otp_matches_mixed_case_stored_email_and_accepts_otp_alias(): void
+    {
+        Notification::fake();
+
+        $user = User::factory()->create([
+            'email' => 'MixedCase.Otp@Example.com',
+            'role' => 'user',
+        ]);
+
+        $this->postJson('/api/v1/auth/otp/request', [
+            'email' => 'mixedcase.otp@example.com',
+        ])->assertOk();
+
+        Notification::assertSentTo($user, LoginOtpNotification::class);
+
+        $cacheKey = 'otp_login_mixedcase.otp@example.com';
+        Cache::put($cacheKey, [
+            'hash' => Hash::make('246810'),
+            'attempts' => 0,
+            'expires_at' => now()->addMinutes(10)->timestamp,
+        ], 600);
+
+        $this->postJson('/api/v1/auth/otp/verify', [
+            'email' => 'mixedcase.otp@example.com',
+            'otp' => '246810',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.user.id', $user->id)
+            ->assertJsonStructure(['data' => ['token', 'refresh_token', 'user']]);
+    }
+
     public function test_passwordless_otp_verify_enforces_maximum_attempts(): void
     {
         $user = User::factory()->create([

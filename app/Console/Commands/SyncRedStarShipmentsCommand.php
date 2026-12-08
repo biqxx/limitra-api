@@ -16,6 +16,12 @@ class SyncRedStarShipmentsCommand extends Command
 
     public function handle(RedStarService $redStar): int
     {
+        if (! $redStar->isEnabled()) {
+            $this->info('Red Star Logistics is disabled; skipping sync.');
+
+            return self::SUCCESS;
+        }
+
         $shipments = Shipment::query()
             ->where('courier', 'redstar')
             ->whereIn('status', ['shipped', 'in_transit'])

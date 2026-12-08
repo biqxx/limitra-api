@@ -13,6 +13,10 @@ class RedStarLocationController extends BaseController
 
     public function cities(): JsonResponse
     {
+        if (! $this->redStar->isEnabled()) {
+            return $this->error('Red Star Logistics is disabled.', 503);
+        }
+
         try {
             return $this->success($this->redStar->cities());
         } catch (RuntimeException $exception) {
@@ -22,6 +26,10 @@ class RedStarLocationController extends BaseController
 
     public function towns(string $code): JsonResponse
     {
+        if (! $this->redStar->isEnabled()) {
+            return $this->error('Red Star Logistics is disabled.', 503);
+        }
+
         try {
             return $this->success($this->redStar->deliveryTowns($code));
         } catch (RuntimeException $exception) {
@@ -31,6 +39,10 @@ class RedStarLocationController extends BaseController
 
     public function dropOffLocations(string $code): JsonResponse
     {
+        if (! $this->redStar->isEnabled()) {
+            return $this->error('Red Star Logistics is disabled.', 503);
+        }
+
         try {
             return $this->success($this->redStar->dropOffLocations($code));
         } catch (RuntimeException $exception) {
@@ -40,6 +52,10 @@ class RedStarLocationController extends BaseController
 
     public function pickupTypes(): JsonResponse
     {
+        if (! $this->redStar->isEnabled()) {
+            return $this->error('Red Star Logistics is disabled.', 503);
+        }
+
         try {
             return $this->success($this->redStar->pickupTypes());
         } catch (RuntimeException $exception) {

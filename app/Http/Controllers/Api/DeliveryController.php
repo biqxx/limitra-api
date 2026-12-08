@@ -71,6 +71,10 @@ class DeliveryController extends BaseController
             ? (int) $data['station_id']
             : (int) config('services.gig.sender_station_id', 4);
 
+        if (isset($data['city_code']) && ! isset($data['station_id']) && ! $redStar->isEnabled()) {
+            return $this->error('Red Star Logistics is disabled.', 503);
+        }
+
         try {
             return $this->success(isset($data['city_code']) && ! isset($data['station_id'])
                 ? $redStar->dropOffLocations($data['city_code'])

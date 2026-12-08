@@ -18,10 +18,12 @@ class DeliverySeeder extends Seeder
             'active' => true,
         ]);
 
+        $redstarEnabled = (bool) config('services.redstar.enabled', false);
+
         $redstar = DeliveryMethod::updateOrCreate(['code' => 'redstar'], [
             'name' => 'Red Star Express Delivery',
             'type' => 'standard',
-            'active' => true,
+            'active' => $redstarEnabled,
         ]);
 
         $gig = DeliveryMethod::updateOrCreate(['code' => 'gig'], [
@@ -35,7 +37,7 @@ class DeliverySeeder extends Seeder
                 'fee' => 0,
                 'estimated_days_min' => 1,
                 'estimated_days_max' => 5,
-                'active' => true,
+                'active' => $redstarEnabled,
             ],
             $gig->id => [
                 'fee' => 0,

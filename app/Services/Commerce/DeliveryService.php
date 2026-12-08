@@ -94,8 +94,10 @@ class DeliveryService
             $error = null;
             $routes = [
                 ['gig', $pickupType ?? GigLogisticsService::PICKUP_HOME_DELIVERY],
-                ['redstar', null],
             ];
+            if (config('services.redstar.enabled', false)) {
+                $routes[] = ['redstar', null];
+            }
             if ($pickupType === null && $gigServiceCentreId) {
                 $routes[] = ['gig', GigLogisticsService::PICKUP_SERVICE_CENTRE];
             }
@@ -120,7 +122,7 @@ class DeliveryService
 
         $carrier = $method;
         if (($carrier === 'gig' && ! $gigStationId)
-            || ($carrier === 'redstar' && (! $redStarCityCode || ! $redStarTownId))
+            || ($carrier === 'redstar' && (! config('services.redstar.enabled', false) || ! $redStarCityCode || ! $redStarTownId))
             || ! in_array($carrier, ['gig', 'redstar'], true)) {
             return [];
         }

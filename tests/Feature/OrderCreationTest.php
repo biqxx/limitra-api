@@ -35,7 +35,10 @@ class OrderCreationTest extends TestCase
         parent::setUp();
 
         $this->mock(RedStarService::class)->shouldReceive('calculateDeliveryFee')->andReturn(['fee' => 2500]);
-        config(['jwt.secret' => 'test-secret-with-at-least-thirty-two-characters']);
+        config([
+            'jwt.secret' => 'test-secret-with-at-least-thirty-two-characters',
+            'services.redstar.enabled' => true,
+        ]);
         Cache::flush();
         $this->withoutMiddleware(TrackAnalytics::class);
     }
@@ -486,9 +489,9 @@ class OrderCreationTest extends TestCase
             ['name' => 'Lagos'],
             ['country' => 'NG', 'states' => ['Lagos'], 'priority' => 10],
         );
-        $method = DeliveryMethod::firstOrCreate(
+        $method = DeliveryMethod::updateOrCreate(
             ['code' => 'redstar'],
-            ['name' => 'RedStar', 'type' => 'standard'],
+            ['name' => 'RedStar', 'type' => 'standard', 'active' => true],
         );
         $zone->methods()->syncWithoutDetaching([$method->id => [
             'fee' => 2500,

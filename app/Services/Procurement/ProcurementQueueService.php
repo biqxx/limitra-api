@@ -66,8 +66,7 @@ class ProcurementQueueService
                 'order:id,number,user_id,status,payment_status,contact_email,created_at',
                 'order.user:id,username,email',
                 'order.user.profile:id,user_id,first_name,middle_name,last_name',
-                'product:id,name,slug,sku,images,price',
-                'product.sources',
+                'product' => fn ($pq) => $pq->withTrashed()->select(['id', 'name', 'slug', 'sku', 'images', 'price'])->with('sources'),
                 'variant:id,product_id,sku,attributes,images,price',
                 'supplierOrders.purchasedBy:id,username,email',
             ])
@@ -198,7 +197,12 @@ class ProcurementQueueService
             /** @var Collection<int, OrderItem> $items */
             $items = OrderItem::query()
                 ->whereIn('id', $orderItemIds)
-                ->with(['order', 'product.sources', 'variant', 'supplierOrders'])
+                ->with([
+                    'order',
+                    'product' => fn ($pq) => $pq->withTrashed()->with('sources'),
+                    'variant',
+                    'supplierOrders',
+                ])
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
@@ -529,7 +533,10 @@ class ProcurementQueueService
     public function resolveSupplierDetails(OrderItem $item): array
     {
         /** @var ProductSource|null $source */
-        $source = $item->product?->sources?->sortByDesc('id')->first();
+        $source = $item->product?->sources?->sortByDesc('id')->first()
+            ?? ($item->product_id
+                ? ProductSource::query()->where('product_id', $item->product_id)->latest('id')->first()
+                : null);
         if (! $source) {
             return [
                 'supplier' => 'unmapped',

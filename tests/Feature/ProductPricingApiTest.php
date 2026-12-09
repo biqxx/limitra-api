@@ -79,7 +79,11 @@ class ProductPricingApiTest extends TestCase
             ])
             ->assertOk()
             ->assertJsonPath('data.pricing_status', 'pending_approval')
-            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '576000.00');
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.profit_supplier_currency', 200)
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.marked_up_supplier_price', 300)
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.marked_up_supplier_price_ngn', 480000)
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.profit_ngn', 320000)
+            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '512000.00');
 
         $quoteId = $recalculated->json('data.current_price_quote.id');
 
@@ -89,19 +93,19 @@ class ProductPricingApiTest extends TestCase
             ])
             ->assertOk()
             ->assertJsonPath('data.pricing_status', 'approved')
-            ->assertJsonPath('data.final_price_ngn', '576000.00');
+            ->assertJsonPath('data.final_price_ngn', '512000.00');
 
         $this->actingAs($admin, 'api')
             ->patchJson("/api/v1/admin/products/{$product->id}", ['status' => 'active'])
             ->assertOk()
             ->assertJsonPath('data.status', 'active')
-            ->assertJsonPath('data.price', '576000.00');
+            ->assertJsonPath('data.price', '512000.00');
 
         $this->assertDatabaseHas('product_price_quotes', [
             'id' => $quoteId,
             'status' => 'approved',
             'approved_by' => $admin->id,
-            'approved_price_ngn' => 576000,
+            'approved_price_ngn' => 512000,
         ]);
     }
 
@@ -128,7 +132,7 @@ class ProductPricingApiTest extends TestCase
             ->postJson("/api/v1/admin/sourcing/imports/{$source->id}/pricing/recalculate")
             ->assertOk()
             ->assertJsonPath('data.pricing_status', 'pending_approval')
-            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '528000.00')
+            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '496000.00')
             ->assertJsonPath('data.current_price_quote.missing_inputs', [])
             ->assertJsonPath('data.current_price_quote.cost_breakdown.weight_missing', true)
             ->assertJsonPath('data.current_price_quote.cost_breakdown.chargeable_weight_lb', 0)
@@ -160,11 +164,11 @@ class ProductPricingApiTest extends TestCase
             ->assertJsonPath('data.pricing_status', 'blocked')
             ->assertJsonPath('data.current_price_quote.status', 'blocked')
             ->assertJsonPath('data.current_price_quote.blocked_reasons.0', 'delivery_above_limit')
-            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '552000.00');
+            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '504000.00');
 
         $this->assertDatabaseHas('products', [
             'id' => $product->id,
-            'price' => 552000,
+            'price' => 504000,
             'status' => 'draft',
         ]);
 
@@ -251,28 +255,30 @@ class ProductPricingApiTest extends TestCase
             ]),
         ]);
 
-        // 1. Category markup (100% -> 10000 bps):
-        // Landed cost = (100 * 1600) + (10 * 1600) + (5 * 1600) = 184,000 NGN
-        // Profit (100%) = 184,000 NGN -> Total = 368,000 NGN
+        // 1. Category markup (100% -> 10000 bps) on original supplier price ($100) before conversion:
+        // Marked-up supplier price = ($100 + $100) * 1600 = 320,000 NGN (profit = 160,000 NGN)
+        // Add-ons = sales tax ($10 * 1600 = 16,000) + air cargo ($5 * 1600 = 8,000) = 24,000 NGN
+        // Total = 344,000 NGN
         $this->actingAs($admin, 'api')
             ->postJson("/api/v1/admin/sourcing/imports/{$source->id}/pricing/recalculate")
             ->assertOk()
             ->assertJsonPath('data.current_price_quote.cost_breakdown.profit_markup_basis_points', 10000)
             ->assertJsonPath('data.current_price_quote.cost_breakdown.profit_markup_source', 'category')
-            ->assertJsonPath('data.current_price_quote.cost_breakdown.profit_ngn', 184000)
-            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '368000.00');
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.profit_ngn', 160000)
+            ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '344000.00');
 
         // 2. Assign subcategory with 50% markup (5000 bps):
-        // Landed cost = 184,000 NGN, Profit (50%) = 92,000 NGN -> Total = 276,000 NGN
+        // Marked-up supplier price = ($100 + $50) * 1600 = 240,000 NGN (profit = 80,000 NGN)
+        // Add-ons = 24,000 NGN -> Total = 264,000 NGN
         $this->actingAs($admin, 'api')
             ->patchJson("/api/v1/admin/products/{$product->id}", [
                 'subcategory_id' => $subcategory->id,
             ])
             ->assertOk()
-            ->assertJsonPath('data.price', '276000.00');
+            ->assertJsonPath('data.price', '264000.00');
 
         $source->refresh();
-        $this->assertSame('276000.00', $source->currentPriceQuote->proposed_price_ngn);
+        $this->assertSame('264000.00', $source->currentPriceQuote->proposed_price_ngn);
         $this->assertSame('subcategory', $source->currentPriceQuote->cost_breakdown['profit_markup_source']);
         $this->assertSame(5000, $source->currentPriceQuote->cost_breakdown['profit_markup_basis_points']);
 

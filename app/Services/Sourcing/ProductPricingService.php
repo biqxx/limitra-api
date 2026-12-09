@@ -129,20 +129,23 @@ class ProductPricingService
         // of leaving the product at a zero price. Supplied weights still use
         // the normal rounded-up cargo charge and maximum-weight validation.
         $chargeableWeightLb = $weightLb === null ? 0.0 : ceil($weightLb);
+        $profitSupplierCurrency = $supplierPrice * $profitMarkupRate;
+        $markedUpSupplierPrice = $supplierPrice + $profitSupplierCurrency;
         $salesTaxSupplierCurrency = $supplierPrice * $salesTaxRate;
         $airCargoUsd = $chargeableWeightLb * (((int) $rules['pricing.air_cargo_usd_cents_per_lb']) / 100);
         $supplierCostNgn = $supplierPrice * $supplierEffectiveRate;
+        $profitNgn = $profitSupplierCurrency * $supplierEffectiveRate;
+        $markedUpSupplierPriceNgn = $markedUpSupplierPrice * $supplierEffectiveRate;
         $salesTaxNgn = $salesTaxSupplierCurrency * $supplierEffectiveRate;
         $airCargoNgn = $airCargoUsd * $usdEffectiveRate;
         $landedCostNgn = $supplierCostNgn + $salesTaxNgn + $airCargoNgn;
         $customsNgn = $landedCostNgn * $customsRate;
         $processingFeeNgn = $this->minorToNaira((int) $rules['pricing.processing_fee_ngn_minor']);
         $totalCostNgn = $landedCostNgn + $customsNgn + $processingFeeNgn;
-        $profitNgn = $totalCostNgn * $profitMarkupRate;
         $localShippingNgn = $rules['pricing.include_local_shipping']
             ? $this->minorToNaira((int) $rules['pricing.local_shipping_ngn_minor'])
             : 0.0;
-        $rawPriceNgn = $totalCostNgn + $profitNgn + $localShippingNgn;
+        $rawPriceNgn = $markedUpSupplierPriceNgn + $salesTaxNgn + $airCargoNgn + $customsNgn + $processingFeeNgn + $localShippingNgn;
         $roundingUnitNgn = $this->minorToNaira((int) $rules['pricing.rounding_unit_ngn_minor']);
         $finalPriceNgn = ceil($rawPriceNgn / $roundingUnitNgn) * $roundingUnitNgn;
 
@@ -154,10 +157,16 @@ class ProductPricingService
             'cost_breakdown' => [
                 'supplier_price' => $supplierPrice,
                 'supplier_currency' => $supplierCurrency,
+                'profit_markup_basis_points' => $profitMarkupBasisPoints,
+                'profit_markup_source' => $profitMarkupSource,
+                'profit_markup_rate' => $profitMarkupRate,
+                'profit_supplier_currency' => round($profitSupplierCurrency, 4),
+                'marked_up_supplier_price' => round($markedUpSupplierPrice, 4),
                 'supplier_market_rate_ngn' => round($supplierMarketRate, 6),
                 'fx_buffer_ngn' => round($fxBuffer, 2),
                 'supplier_effective_rate_ngn' => round($supplierEffectiveRate, 6),
                 'supplier_cost_ngn' => round($supplierCostNgn, 2),
+                'marked_up_supplier_price_ngn' => round($markedUpSupplierPriceNgn, 2),
                 'sales_tax_rate' => $salesTaxRate,
                 'sales_tax_supplier_currency' => round($salesTaxSupplierCurrency, 4),
                 'sales_tax_ngn' => round($salesTaxNgn, 2),
@@ -171,9 +180,6 @@ class ProductPricingService
                 'customs_ngn' => round($customsNgn, 2),
                 'processing_fee_ngn' => round($processingFeeNgn, 2),
                 'total_cost_ngn' => round($totalCostNgn, 2),
-                'profit_markup_basis_points' => $profitMarkupBasisPoints,
-                'profit_markup_source' => $profitMarkupSource,
-                'profit_markup_rate' => $profitMarkupRate,
                 'profit_ngn' => round($profitNgn, 2),
                 'local_shipping_included' => (bool) $rules['pricing.include_local_shipping'],
                 'local_shipping_ngn' => round($localShippingNgn, 2),
@@ -585,7 +591,7 @@ class ProductPricingService
         return $expected === (float) $product->price ? (float) $percentage : null;
     }
 
-    private function syncVariantPricesForSource(ProductSource $source, float $baseNgnPrice): void
+    public function syncVariantPricesForSource(ProductSource $source, float $baseNgnPrice): void
     {
         if ($baseNgnPrice <= 0 || ! $source->product) {
             return;

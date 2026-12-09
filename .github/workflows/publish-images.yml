@@ -76,7 +76,7 @@ jobs:
       - name: Deploy and migrate on EC2
         env:
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-          EC2_HOST: ${{ secrets.EC2_HOST || '3.216.237.224' }}
+          EC2_HOST: ${{ secrets.EC2_HOST || '34.237.29.90' }}
           EC2_USER: ${{ secrets.EC2_USER || 'ubuntu' }}
         shell: bash
         run: |
@@ -93,6 +93,7 @@ jobs:
             export LIMITRA_API_ENV_FILE=.env.production
             docker compose --env-file .env.production -f compose.production.yml --profile tools pull
             docker compose --env-file .env.production -f compose.production.yml --profile tools run --rm --no-deps migrate
+            docker compose --env-file .env.production -f compose.production.yml stop -t 10 worker scheduler || true
             docker compose --env-file .env.production -f compose.production.yml up -d --no-build --remove-orphans
             docker compose --env-file .env.production -f compose.production.yml ps
           "

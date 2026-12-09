@@ -65,7 +65,7 @@ class ProcurementQueueService
             ->with([
                 'order:id,number,user_id,status,payment_status,contact_email,created_at',
                 'order.user:id,username,email',
-                'order.user.profile:id,user_id,full_name',
+                'order.user.profile:id,user_id,first_name,middle_name,last_name',
                 'product:id,name,slug,sku,images,price',
                 'product.sources',
                 'variant:id,product_id,sku,attributes,images,price',
@@ -463,10 +463,10 @@ class ProcurementQueueService
         );
 
         $imageUrl = $this->resolveImageUrl($item);
-        $customerName = $order?->user?->profile?->full_name
-            ?? $order?->user?->username
-            ?? $order?->contact_email
-            ?? 'Customer';
+        $customerName = trim((string) ($order?->user?->profile?->full_name ?? ''))
+            ?: ($order?->user?->username
+                ?? $order?->contact_email
+                ?? 'Customer');
 
         return [
             'order_item_id' => (int) $item->id,

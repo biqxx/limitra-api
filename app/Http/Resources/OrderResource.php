@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Http\Resources\MissingValue;
 
 class OrderResource extends JsonResource
 {
@@ -38,6 +39,31 @@ class OrderResource extends JsonResource
             'estimated_delivery_at' => $this->estimated_delivery_at,
             'shipping_address' => $this->shipping_address,
             'items' => OrderItemResource::collection($this->whenLoaded('items')),
+            'procurement_summary' => $this->whenLoaded('items', function () {
+                if ($this->items->isEmpty() || ! $this->items->first()->relationLoaded('supplierOrders')) {
+                    return new MissingValue();
+                }
+
+                $total = $this->items->count();
+                $bought = 0;
+                $lastPurchasedAt = null;
+                foreach ($this->items as $item) {
+                    $active = $item->activePurchasedSupplierOrder();
+                    if ($active !== null) {
+                        $bought += 1;
+                        if ($active->purchased_at && ($lastPurchasedAt === null || $active->purchased_at->greaterThan($lastPurchasedAt))) {
+                            $lastPurchasedAt = $active->purchased_at;
+                        }
+                    }
+                }
+
+                return [
+                    'total_items' => $total,
+                    'bought_items' => $bought,
+                    'status' => $bought === 0 ? 'unbought' : ($bought >= $total ? 'bought' : 'partially_bought'),
+                    'last_purchased_at' => $lastPurchasedAt?->toISOString(),
+                ];
+            }),
             'payment' => new PaymentResource($this->whenLoaded('latestPayment')),
             'refunds' => RefundResource::collection($this->whenLoaded('refunds')),
             'tracking' => new ShipmentResource($this->whenLoaded('shipment')),

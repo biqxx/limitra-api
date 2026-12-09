@@ -6,17 +6,26 @@ use App\Http\Controllers\Api\BaseController;
 use App\Models\Procurement\SupplierOrder;
 use App\Models\Procurement\SupplierOrderEvent;
 use App\Services\Admin\AuditEventService;
+use App\Services\Procurement\ProcurementQueueService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class SupplierProcurementController extends BaseController
 {
-    public function __construct(private readonly AuditEventService $auditEvents) {}
+    public function __construct(
+        private readonly AuditEventService $auditEvents,
+        private readonly ProcurementQueueService $procurementQueue,
+    ) {}
 
     public function index(Request $request): JsonResponse
     {
         $query = SupplierOrder::query()
-            ->with(['order:id,number,status', 'createdBy:id,username,email'])
+            ->with([
+                'order:id,number,status,payment_status',
+                'orderItem:id,order_id,product_id,product_name,sku,selected_options,quantity',
+                'createdBy:id,username,email',
+                'purchasedBy:id,username,email',
+            ])
             ->latest('id');
 
         if ($request->filled('supplier')) {
@@ -176,5 +185,60 @@ class SupplierProcurementController extends BaseController
         );
 
         return $this->success($order->fresh()->load('events'), 'Supplier order status updated.');
+    }
+
+    public function queue(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'purchase_state' => ['sometimes', 'string', 'in:to_buy,bought,all'],
+            'supplier' => ['sometimes', 'nullable', 'string', 'max:50'],
+            'order_id' => ['sometimes', 'nullable', 'integer', 'exists:orders,id'],
+            'q' => ['sometimes', 'nullable', 'string', 'max:120'],
+        ]);
+
+        return $this->success(
+            $this->procurementQueue->listQueue($validated),
+            'Supplier procurement queue retrieved.'
+        );
+    }
+
+    public function markPurchased(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'order_item_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'order_item_ids.*' => ['integer', 'distinct', 'exists:order_items,id'],
+            'supplier' => ['nullable', 'string', 'max:50'],
+            'external_supplier_order_id' => ['nullable', 'string', 'max:100'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+            'item_costs' => ['nullable', 'array'],
+            'item_costs.*' => ['numeric', 'min:0'],
+            'advance_order_to_processing' => ['nullable', 'boolean'],
+            'source_channel' => ['nullable', 'string', 'in:extension,admin_web,staff'],
+        ]);
+
+        $admin = $request->user('api');
+        $channel = (string) ($validated['source_channel'] ?? 'extension');
+
+        $result = $this->procurementQueue->markPurchased($validated, $admin, $channel);
+
+        $msg = $result['purchased_count'] > 0
+            ? sprintf('Marked %d item(s) as bought from supplier.', $result['purchased_count'])
+            : 'Selected item(s) were already marked as bought.';
+
+        return $this->success($result, $msg, $result['purchased_count'] > 0 ? 201 : 200);
+    }
+
+    public function unmarkPurchased(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'order_item_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'order_item_ids.*' => ['integer', 'distinct', 'exists:order_items,id'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $admin = $request->user('api');
+        $result = $this->procurementQueue->unmarkPurchased($validated, $admin);
+
+        return $this->success($result, sprintf('Reverted %d item(s) back to the buy queue.', $result['reverted_count']));
     }
 }

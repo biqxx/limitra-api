@@ -2,6 +2,7 @@
 
 namespace App\Models\Order;
 
+use App\Models\Procurement\SupplierOrder;
 use App\Models\Product\Product;
 use App\Models\Product\ProductVariant;
 use App\Models\Product\Review;
@@ -60,5 +61,21 @@ class OrderItem extends Model
     public function returnItems(): HasMany
     {
         return $this->hasMany(ReturnItem::class);
+    }
+
+    public function supplierOrders(): HasMany
+    {
+        return $this->hasMany(SupplierOrder::class, 'order_item_id')->latest('id');
+    }
+
+    public function activePurchasedSupplierOrder(): ?SupplierOrder
+    {
+        $orders = $this->relationLoaded('supplierOrders')
+            ? $this->supplierOrders
+            : $this->supplierOrders()->get();
+
+        return $orders->first(
+            fn (SupplierOrder $so): bool => in_array($so->status, SupplierOrder::ACTIVE_PURCHASED_STATUSES, true)
+        );
     }
 }

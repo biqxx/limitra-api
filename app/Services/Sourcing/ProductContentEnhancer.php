@@ -23,8 +23,19 @@ class ProductContentEnhancer
         $categories = $this->categories();
         $prompt = $this->prompt($supplierProduct, $categories);
         $lastError = null;
+        $perModelTimeout = max(5, (int) config('ai.openrouter.product_content_timeout', 20));
+        $totalBudget = max($perModelTimeout, (int) config('ai.openrouter.product_content_total_budget', 45));
+        $deadline = microtime(true) + $totalBudget;
 
         foreach (config('ai.openrouter.product_content_models', []) as $model) {
+            $remainingSeconds = (int) floor($deadline - microtime(true));
+            if ($remainingSeconds < 4) {
+                $lastError ??= 'AI product enhancement timed out; using deterministic fallback.';
+
+                break;
+            }
+            $attemptTimeout = min($perModelTimeout, $remainingSeconds);
+
             try {
                 $response = Http::baseUrl(rtrim((string) config('ai.openrouter.base_url'), '/'))
                     ->withToken((string) config('ai.openrouter.api_key'))
@@ -33,8 +44,8 @@ class ProductContentEnhancer
                         'HTTP-Referer' => config('ai.openrouter.site_url'),
                         'X-Title' => config('ai.openrouter.app_name'),
                     ]))
-                    ->connectTimeout((int) config('ai.openrouter.connect_timeout'))
-                    ->timeout((int) config('ai.openrouter.timeout'))
+                    ->connectTimeout(min((int) config('ai.openrouter.connect_timeout', 5), $attemptTimeout))
+                    ->timeout($attemptTimeout)
                     ->post('chat/completions', [
                         'model' => $model,
                         'max_tokens' => max(1024, (int) config('ai.openrouter.max_tokens')),

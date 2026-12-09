@@ -11,11 +11,25 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class SupplierOrder extends Model
 {
+    public const ACTIVE_PURCHASED_STATUSES = [
+        'purchased',
+        'received_at_warehouse',
+        'in_inspection',
+        'consolidated',
+        'dispatched',
+        'delivered',
+    ];
+
     protected $fillable = [
         'order_id',
         'order_item_id',
+        'quantity',
         'supplier',
+        'external_product_id',
+        'external_variant_id',
+        'supplier_product_url',
         'external_supplier_order_id',
+        'batch_reference',
         'status',
         'carrier',
         'tracking_number',
@@ -28,6 +42,7 @@ class SupplierOrder extends Model
         'weight_kg',
         'volumetric_weight_kg',
         'purchased_at',
+        'purchased_by',
         'received_at_hub_at',
         'dispatched_at',
         'notes',
@@ -38,6 +53,7 @@ class SupplierOrder extends Model
     protected function casts(): array
     {
         return [
+            'quantity' => 'integer',
             'procurement_cost_amount' => 'decimal:2',
             'exchange_rate' => 'decimal:4',
             'local_cost_amount' => 'decimal:2',
@@ -65,6 +81,16 @@ class SupplierOrder extends Model
     public function createdBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function purchasedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'purchased_by');
+    }
+
+    public function isPurchased(): bool
+    {
+        return in_array($this->status, self::ACTIVE_PURCHASED_STATUSES, true);
     }
 
     public function events(): HasMany

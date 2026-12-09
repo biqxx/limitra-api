@@ -9,6 +9,8 @@ return [
         'max_tokens' => (int) env('OPENROUTER_MAX_TOKENS', 1024),
         'timeout' => (int) env('OPENROUTER_TIMEOUT', 60),
         'connect_timeout' => (int) env('OPENROUTER_CONNECT_TIMEOUT', 5),
+        'product_content_timeout' => (int) env('OPENROUTER_PRODUCT_CONTENT_TIMEOUT', 20),
+        'product_content_total_budget' => (int) env('OPENROUTER_PRODUCT_CONTENT_TOTAL_BUDGET', 45),
         'site_url' => env('OPENROUTER_SITE_URL', env('APP_URL')),
         'app_name' => env('OPENROUTER_APP_NAME', env('APP_NAME', 'Limitra')),
         'product_content_models' => array_values(array_filter(array_map(

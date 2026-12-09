@@ -8,6 +8,7 @@ use App\Models\Commerce\CheckoutQuote;
 use App\Models\Microstore\Microstore;
 use App\Models\Payment\Payment;
 use App\Models\Payment\Refund;
+use App\Models\Procurement\SupplierOrder;
 use App\Models\Support\SupportTicket;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
@@ -161,5 +162,10 @@ class Order extends Model
     public function shippingAddress(): BelongsTo
     {
         return $this->belongsTo(Address::class, 'shipping_address_id');
+    }
+
+    public function supplierOrders(): HasMany
+    {
+        return $this->hasMany(SupplierOrder::class, 'order_id')->latest('id');
     }
 }

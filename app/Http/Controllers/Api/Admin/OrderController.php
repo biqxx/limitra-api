@@ -23,6 +23,7 @@ class OrderController extends BaseController
     private const DETAIL_RELATIONS = [
         'items.product',
         'items.variant',
+        'items.supplierOrders.purchasedBy',
         'latestPayment',
         'shipment.events',
         'statusEvents',
@@ -39,6 +40,7 @@ class OrderController extends BaseController
             'user_id' => ['sometimes', 'integer', 'exists:users,id'],
             'status' => ['sometimes', 'in:pending_payment,confirmed,processing,shipped,in_transit,delivered,cancelled'],
             'payment_status' => ['sometimes', 'in:unpaid,pending,paid,failed,refunded,partially_refunded'],
+            'procurement_status' => ['sometimes', 'in:bought,partially_bought,unbought'],
             'cancellation_code' => ['sometimes', 'string', 'max:60'],
             'q' => ['sometimes', 'string', 'max:100'],
             'sort_by' => ['sometimes', 'in:created_at,status,grand_total'],
@@ -46,12 +48,24 @@ class OrderController extends BaseController
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
         $search = isset($data['q']) ? '%'.$data['q'].'%' : null;
-        $orders = Order::with(['items', 'latestPayment', 'shipment', 'user', 'reservations', 'refunds'])
+        $purchasedStatuses = \App\Models\Procurement\SupplierOrder::ACTIVE_PURCHASED_STATUSES;
+        $orders = Order::with(['items.supplierOrders.purchasedBy', 'latestPayment', 'shipment', 'user', 'reservations', 'refunds'])
             ->when($data['from_date'] ?? null, fn ($query, $date) => $query->whereDate('created_at', '>=', $date))
             ->when($data['to_date'] ?? null, fn ($query, $date) => $query->whereDate('created_at', '<=', $date))
             ->when($data['user_id'] ?? null, fn ($query, $userId) => $query->where('user_id', $userId))
             ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when($data['payment_status'] ?? null, fn ($query, $status) => $query->where('payment_status', $status))
+            ->when($data['procurement_status'] ?? null, function ($query, $procStatus) use ($purchasedStatuses): void {
+                if ($procStatus === 'bought') {
+                    $query->whereHas('items')
+                        ->whereDoesntHave('items', fn ($iq) => $iq->whereDoesntHave('supplierOrders', fn ($sq) => $sq->whereIn('status', $purchasedStatuses)));
+                } elseif ($procStatus === 'unbought') {
+                    $query->whereDoesntHave('items', fn ($iq) => $iq->whereHas('supplierOrders', fn ($sq) => $sq->whereIn('status', $purchasedStatuses)));
+                } elseif ($procStatus === 'partially_bought') {
+                    $query->whereHas('items', fn ($iq) => $iq->whereHas('supplierOrders', fn ($sq) => $sq->whereIn('status', $purchasedStatuses)))
+                        ->whereHas('items', fn ($iq) => $iq->whereDoesntHave('supplierOrders', fn ($sq) => $sq->whereIn('status', $purchasedStatuses)));
+                }
+            })
             ->when($data['cancellation_code'] ?? null, fn ($query, $code) => $query->where('cancellation_code', $code))
             ->when($search, fn ($query) => $query->where(function ($query) use ($search) {
                 $query->where('number', 'like', $search)

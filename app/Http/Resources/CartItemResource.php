@@ -12,6 +12,9 @@ class CartItemResource extends JsonResource
         $currentPrice = $this->variant
             ? $this->variant->effectivePrice($this->product)
             : $this->product?->effectivePrice();
+        $compareAtPrice = $this->variant
+            ? $this->variant->effectiveCompareAtPrice($this->product)
+            : $this->product?->effectiveCompareAtPrice();
         $stock = $this->variant?->stock ?? $this->product?->stock ?? 0;
         $available = $this->product?->status === 'active'
             && (! $this->variant_id || $this->variant?->status === 'active')
@@ -27,6 +30,7 @@ class CartItemResource extends JsonResource
             'product' => new ProductResource($this->whenLoaded('product')),
             'currency' => $this->product?->currency,
             'unit_price' => $currentPrice !== null ? number_format((float) $currentPrice, 2, '.', '') : null,
+            'compare_at_price' => $compareAtPrice !== null ? number_format((float) $compareAtPrice, 2, '.', '') : null,
             'unit_price_at_addition' => $this->unit_price_at_addition,
             'line_total' => $currentPrice !== null ? number_format((float) $currentPrice * $this->quantity, 2, '.', '') : null,
             'available' => $available,

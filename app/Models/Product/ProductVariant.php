@@ -13,6 +13,7 @@ class ProductVariant extends Model
         'attributes',
         'images',
         'price',
+        'compare_at_price',
         'stock',
         'low_stock_threshold',
         'status',
@@ -24,6 +25,7 @@ class ProductVariant extends Model
             'attributes' => 'array',
             'images' => 'array',
             'price' => 'decimal:2',
+            'compare_at_price' => 'decimal:2',
             'stock' => 'integer',
             'low_stock_threshold' => 'integer',
         ];
@@ -39,15 +41,89 @@ class ProductVariant extends Model
         return $this->price !== null && (float) $this->price > 0;
     }
 
+    public function hasOwnCompareAtPrice(): bool
+    {
+        return $this->compare_at_price !== null
+            && $this->price !== null
+            && (float) $this->compare_at_price > (float) $this->price;
+    }
+
     public function effectivePrice(?Product $product = null): string
     {
-        if ($this->hasOwnPrice()) {
+        $parent = $product ?? ($this->relationLoaded('product') ? $this->product : $this->product()->first());
+
+        if (! $this->hasOwnPrice()) {
+            return $parent ? $parent->effectivePrice() : '0.00';
+        }
+
+        if ($this->hasOwnCompareAtPrice()) {
+            if ($parent && ! $parent->hasActiveDiscount()) {
+                return number_format((float) $this->compare_at_price, 2, '.', '');
+            }
+
             return number_format((float) $this->price, 2, '.', '');
         }
 
+        if ($parent && $parent->hasActiveDiscount() && (float) $parent->compare_at_price > 0) {
+            $regular = (float) $this->price;
+            $parentCompare = (float) $parent->compare_at_price;
+
+            if (abs($regular - $parentCompare) < 0.01) {
+                return $parent->effectivePrice();
+            }
+
+            $ratio = (float) $parent->price / $parentCompare;
+            $discounted = round($regular * $ratio, 2);
+
+            if ($discounted > 0 && $discounted < $regular) {
+                return number_format($discounted, 2, '.', '');
+            }
+        }
+
+        return number_format((float) $this->price, 2, '.', '');
+    }
+
+    public function effectiveCompareAtPrice(?Product $product = null): ?string
+    {
         $parent = $product ?? ($this->relationLoaded('product') ? $this->product : $this->product()->first());
 
-        return $parent ? $parent->effectivePrice() : '0.00';
+        if (! $this->hasOwnPrice()) {
+            return $parent ? $parent->effectiveCompareAtPrice() : null;
+        }
+
+        if ($this->hasOwnCompareAtPrice()) {
+            if ($parent && ! $parent->hasActiveDiscount()) {
+                return null;
+            }
+
+            return number_format((float) $this->compare_at_price, 2, '.', '');
+        }
+
+        if ($parent && $parent->hasActiveDiscount() && (float) $parent->compare_at_price > 0) {
+            $effective = (float) $this->effectivePrice($parent);
+            $regular = (float) $this->price;
+
+            if ($regular > $effective) {
+                return number_format($regular, 2, '.', '');
+            }
+        }
+
+        return null;
+    }
+
+    public function discountPercentage(?Product $product = null): int
+    {
+        $compareAt = $this->effectiveCompareAtPrice($product);
+        if ($compareAt === null || (float) $compareAt <= 0) {
+            return 0;
+        }
+
+        $effective = (float) $this->effectivePrice($product);
+        if ($effective >= (float) $compareAt) {
+            return 0;
+        }
+
+        return (int) round((1 - ($effective / (float) $compareAt)) * 100);
     }
 
     /**

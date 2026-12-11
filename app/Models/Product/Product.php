@@ -132,6 +132,54 @@ class Product extends Model
         return number_format((float) $this->compare_at_price, 2, '.', '');
     }
 
+    public function applyDiscountToVariants(float $originalProductPrice, float $discountedProductPrice): void
+    {
+        if ($originalProductPrice <= 0 || $discountedProductPrice <= 0 || $discountedProductPrice >= $originalProductPrice) {
+            return;
+        }
+
+        $ratio = $discountedProductPrice / $originalProductPrice;
+
+        foreach ($this->variants()->get() as $variant) {
+            if (! $variant->hasOwnPrice()) {
+                continue;
+            }
+
+            $regular = $variant->hasOwnCompareAtPrice()
+                ? (float) $variant->compare_at_price
+                : (float) $variant->price;
+
+            if ($regular <= 0) {
+                continue;
+            }
+
+            $sale = abs($regular - $originalProductPrice) < 0.01
+                ? round($discountedProductPrice, 2)
+                : round($regular * $ratio, 2);
+
+            if ($sale > 0 && $sale < $regular) {
+                $variant->update([
+                    'price' => number_format($sale, 2, '.', ''),
+                    'compare_at_price' => number_format($regular, 2, '.', ''),
+                ]);
+            }
+        }
+    }
+
+    public function restoreDiscountedVariants(): void
+    {
+        foreach ($this->variants()->whereNotNull('compare_at_price')->get() as $variant) {
+            $restored = $variant->hasOwnCompareAtPrice()
+                ? $variant->compare_at_price
+                : $variant->price;
+
+            $variant->update([
+                'price' => $restored,
+                'compare_at_price' => null,
+            ]);
+        }
+    }
+
     // ── Relationships ─────────────────────────────────────────────────────────
 
     public function category(): BelongsTo

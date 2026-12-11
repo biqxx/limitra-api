@@ -42,7 +42,10 @@ class ViewCartTool implements Tool
         }
 
         $items = $cart->items->map(function ($item): array {
-            $unitPrice = (float) ($item->unit_price ?? $item->variant?->price ?? $item->product?->price ?? 0);
+            $unitPrice = (float) ($item->unit_price
+                ?? ($item->variant ? $item->variant->effectivePrice($item->product) : $item->product?->effectivePrice())
+                ?? $item->product?->price
+                ?? 0);
 
             return [
                 'cart_item_id' => $item->id,

@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\Product\Product;
 use App\Services\Catalog\CatalogCache;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 class ExpireProductDiscountsCommand extends Command
 {
@@ -39,12 +40,16 @@ class ExpireProductDiscountsCommand extends Command
                         ? $product->compare_at_price
                         : $product->price;
 
-                    $product->update([
-                        'price' => $revertedPrice,
-                        'compare_at_price' => null,
-                        'discount_starts_at' => null,
-                        'discount_ends_at' => null,
-                    ]);
+                    DB::transaction(function () use ($product, $revertedPrice): void {
+                        $product->update([
+                            'price' => $revertedPrice,
+                            'compare_at_price' => null,
+                            'discount_starts_at' => null,
+                            'discount_ends_at' => null,
+                        ]);
+
+                        $product->restoreDiscountedVariants();
+                    });
 
                     $expiredCount++;
                 }

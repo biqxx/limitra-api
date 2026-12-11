@@ -56,6 +56,8 @@ class ProductResource extends JsonResource
                     'value' => $attrs !== [] ? implode(' / ', array_values($attrs)) : '',
                     'images' => $variant->images ?? [],
                     'price' => $variant->effectivePrice($this->resource),
+                    'compare_at_price' => $variant->effectiveCompareAtPrice($this->resource),
+                    'discount_percentage' => $variant->discountPercentage($this->resource),
                     'has_own_price' => $variant->hasOwnPrice(),
                     'stock' => $variant->stock,
                     'available' => $variant->status === 'active' && $variant->stock > 0,

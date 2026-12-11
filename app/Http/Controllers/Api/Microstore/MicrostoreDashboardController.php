@@ -172,7 +172,8 @@ class MicrostoreDashboardController extends BaseController
                     'sku' => $v->sku,
                     'attributes' => $v->attributes,
                     'stock' => (int) $v->stock,
-                    'price' => (float) ($v->price ?? $product?->price ?? 0),
+                    'price' => (float) $v->effectivePrice($product),
+                    'compare_at_price' => $v->effectiveCompareAtPrice($product) !== null ? (float) $v->effectiveCompareAtPrice($product) : null,
                     'status' => $v->status,
                 ])->values(),
             ];

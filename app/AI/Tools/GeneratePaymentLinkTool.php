@@ -44,7 +44,10 @@ class GeneratePaymentLinkTool implements Tool
         }
 
         $total = $cart->items->sum(function ($item): float {
-            $unitPrice = (float) ($item->unit_price ?? $item->variant?->price ?? $item->product?->price ?? 0);
+            $unitPrice = (float) ($item->unit_price
+                ?? ($item->variant ? $item->variant->effectivePrice($item->product) : $item->product?->effectivePrice())
+                ?? $item->product?->price
+                ?? 0);
 
             return $item->quantity * $unitPrice;
         });

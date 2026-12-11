@@ -154,6 +154,7 @@ class SearchProductsTool implements Tool
 
         $products = $query->limit($limit)->get([
             'id', 'name', 'slug', 'brand', 'price', 'compare_at_price',
+            'discount_starts_at', 'discount_ends_at',
             'stock', 'average_rating', 'category_id', 'subcategory_id',
         ]);
 
@@ -162,8 +163,8 @@ class SearchProductsTool implements Tool
             'name' => $p->name,
             'slug' => $p->slug,
             'brand' => $p->brand,
-            'price' => (float) $p->price,
-            'compare_at_price' => $p->compare_at_price ? (float) $p->compare_at_price : null,
+            'price' => (float) $p->effectivePrice(),
+            'compare_at_price' => $p->effectiveCompareAtPrice() !== null ? (float) $p->effectiveCompareAtPrice() : null,
             'stock' => (int) $p->stock,
             'average_rating' => (float) $p->average_rating,
             'category' => $p->category?->name,
@@ -176,7 +177,8 @@ class SearchProductsTool implements Tool
                 'id' => $v->id,
                 'sku' => $v->sku,
                 'attributes' => $v->attributes,
-                'price' => $v->price ? (float) $v->price : (float) $p->price,
+                'price' => (float) $v->effectivePrice($p),
+                'compare_at_price' => $v->effectiveCompareAtPrice($p) !== null ? (float) $v->effectiveCompareAtPrice($p) : null,
                 'stock' => (int) $v->stock,
             ])->values()->all(),
         ])->all();

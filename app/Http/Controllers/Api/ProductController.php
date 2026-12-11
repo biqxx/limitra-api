@@ -213,9 +213,14 @@ class ProductController extends BaseController
 
         $product = DB::transaction(function () use ($data, $variants, $specifications) {
             $product = Product::create($data);
-            $normalizedVariants = array_map(function (array $variant) use ($product): array {
+            $hasProductCompareAt = $product->compare_at_price !== null
+                && (float) $product->compare_at_price > (float) $product->price;
+            $normalizedVariants = array_map(function (array $variant) use ($product, $hasProductCompareAt): array {
                 if (! isset($variant['price']) || ! is_numeric($variant['price']) || (float) $variant['price'] <= 0) {
                     $variant['price'] = $product->price;
+                    if ($hasProductCompareAt) {
+                        $variant['compare_at_price'] = $product->compare_at_price;
+                    }
                 }
 
                 return $variant;
@@ -420,10 +425,16 @@ class ProductController extends BaseController
                 $byId = $existingVariants->keyBy('id');
                 $bySku = $existingVariants->whereNotNull('sku')->keyBy('sku');
                 $retainedIds = [];
+                $hasProductCompareAt = $product->compare_at_price !== null
+                    && (float) $product->compare_at_price > (float) $product->price;
 
                 foreach ($variants as $variantData) {
-                    if (! isset($variantData['price']) || ! is_numeric($variantData['price']) || (float) $variantData['price'] <= 0) {
+                    $hadExplicitPrice = isset($variantData['price']) && is_numeric($variantData['price']) && (float) $variantData['price'] > 0;
+                    if (! $hadExplicitPrice) {
                         $variantData['price'] = $product->price;
+                        if ($hasProductCompareAt) {
+                            $variantData['compare_at_price'] = $product->compare_at_price;
+                        }
                     }
 
                     $existing = isset($variantData['id'])
@@ -431,6 +442,11 @@ class ProductController extends BaseController
                         : (! empty($variantData['sku']) ? $bySku->get($variantData['sku']) : null);
 
                     if ($existing) {
+                        if ($hadExplicitPrice
+                            && $existing->compare_at_price !== null
+                            && (float) $variantData['price'] >= (float) $existing->compare_at_price) {
+                            $variantData['compare_at_price'] = null;
+                        }
                         $existing->update($variantData);
                         $retainedIds[] = $existing->id;
                     } else {
@@ -517,13 +533,17 @@ class ProductController extends BaseController
         $actor = auth('api')->user();
         $product->recordEditor($actor?->id);
 
-        $product->update([
-            'price' => number_format($discountedPrice, 2, '.', ''),
-            'compare_at_price' => number_format($originalPrice, 2, '.', ''),
-            'discount_starts_at' => $data['discount_starts_at'] ?? null,
-            'discount_ends_at' => $data['discount_ends_at'] ?? null,
-            'updated_by' => $product->updated_by,
-        ]);
+        DB::transaction(function () use ($product, $discountedPrice, $originalPrice, $data): void {
+            $product->update([
+                'price' => number_format($discountedPrice, 2, '.', ''),
+                'compare_at_price' => number_format($originalPrice, 2, '.', ''),
+                'discount_starts_at' => $data['discount_starts_at'] ?? null,
+                'discount_ends_at' => $data['discount_ends_at'] ?? null,
+                'updated_by' => $product->updated_by,
+            ]);
+
+            $product->applyDiscountToVariants($originalPrice, $discountedPrice);
+        });
 
         return $this->success(
             new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications')),
@@ -542,13 +562,17 @@ class ProductController extends BaseController
         $actor = auth('api')->user();
         $product->recordEditor($actor?->id);
 
-        $product->update([
-            'price' => $restoredPrice,
-            'compare_at_price' => null,
-            'discount_starts_at' => null,
-            'discount_ends_at' => null,
-            'updated_by' => $product->updated_by,
-        ]);
+        DB::transaction(function () use ($product, $restoredPrice): void {
+            $product->update([
+                'price' => $restoredPrice,
+                'compare_at_price' => null,
+                'discount_starts_at' => null,
+                'discount_ends_at' => null,
+                'updated_by' => $product->updated_by,
+            ]);
+
+            $product->restoreDiscountedVariants();
+        });
 
         return $this->success(
             new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications')),
@@ -603,7 +627,28 @@ class ProductController extends BaseController
                     ->orWhereRaw('LOWER(COALESCE(brand, \'\')) LIKE ?', [$needle]);
             })
             ->limit(6)
-            ->get(['id', 'name', 'slug', 'price', 'brand', 'average_rating']);
+            ->get([
+                'id',
+                'name',
+                'slug',
+                'price',
+                'compare_at_price',
+                'discount_starts_at',
+                'discount_ends_at',
+                'brand',
+                'average_rating',
+            ])
+            ->map(fn (Product $p): array => [
+                'id' => $p->id,
+                'name' => $p->name,
+                'slug' => $p->slug,
+                'price' => $p->effectivePrice(),
+                'compare_at_price' => $p->effectiveCompareAtPrice(),
+                'discount_active' => $p->hasActiveDiscount(),
+                'discount_percentage' => $p->discountPercentage(),
+                'brand' => $p->brand,
+                'average_rating' => $p->average_rating,
+            ]);
 
         $terms = Product::query()
             ->where('status', 'active')

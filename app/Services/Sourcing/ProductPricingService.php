@@ -573,7 +573,14 @@ class ProductPricingService
         ]);
 
         foreach ($product->variants()->where('price', '>', 0)->get() as $variant) {
-            $variant->update(['price' => $discountedPrice((float) $variant->price)]);
+            $regularVariantPrice = $variant->hasOwnCompareAtPrice()
+                ? (float) $variant->compare_at_price
+                : (float) $variant->price;
+
+            $variant->update([
+                'price' => $discountedPrice($regularVariantPrice),
+                'compare_at_price' => number_format($regularVariantPrice, 2, '.', ''),
+            ]);
         }
     }
 
@@ -663,8 +670,8 @@ class ProductPricingService
                 $variantNgn = round($baseNgnPrice, 2);
             }
 
-            if ((float) $variant->price !== $variantNgn) {
-                $variant->update(['price' => $variantNgn]);
+            if ((float) $variant->price !== $variantNgn || $variant->compare_at_price !== null) {
+                $variant->update(['price' => $variantNgn, 'compare_at_price' => null]);
             }
 
             if ($svIdx !== null && isset($sourceVariants[$svIdx]) && is_array($sourceVariants[$svIdx])) {

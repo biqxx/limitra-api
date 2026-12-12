@@ -52,9 +52,12 @@ class ProductController extends BaseController
             'trashed' => ['sometimes', 'in:without,with,only'],
             'sort_by' => ['sometimes', 'in:id,name,price,stock,status,created_at,updated_at'],
             'sort_dir' => ['sometimes', 'in:asc,desc'],
+            'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'between:1,100'],
         ]);
 
+        $sortBy = $data['sort_by'] ?? 'created_at';
+        $sortDir = $data['sort_dir'] ?? 'desc';
         $search = isset($data['q']) ? '%'.strtolower((string) $data['q']).'%' : null;
         $products = Product::query()
             ->with(self::LIST_RELATIONS)
@@ -77,7 +80,8 @@ class ProductController extends BaseController
             ->when(($data['stock_status'] ?? null) === 'low_stock', fn ($query) => $query->where('stock', '>', 0)->whereColumn('stock', '<=', 'low_stock_threshold'))
             ->when(array_key_exists('is_featured', $data), fn ($query) => $query->where('is_featured', $data['is_featured']))
             ->when(array_key_exists('is_bestseller', $data), fn ($query) => $query->where('is_bestseller', $data['is_bestseller']))
-            ->orderBy($data['sort_by'] ?? 'created_at', $data['sort_dir'] ?? 'desc')
+            ->orderBy($sortBy, $sortDir)
+            ->when($sortBy !== 'id', fn ($query) => $query->orderBy('id', $sortDir))
             ->paginate($data['per_page'] ?? 20)
             ->withQueryString();
 
@@ -86,6 +90,7 @@ class ProductController extends BaseController
             'pagination' => [
                 'current_page' => $products->currentPage(),
                 'last_page' => $products->lastPage(),
+                'total_pages' => $products->lastPage(),
                 'per_page' => $products->perPage(),
                 'total' => $products->total(),
                 'from' => $products->firstItem(),

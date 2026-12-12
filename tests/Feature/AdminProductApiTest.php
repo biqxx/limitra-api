@@ -280,6 +280,62 @@ class AdminProductApiTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_admin_products_pagination_respects_per_page_page_and_returns_total_pages(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = $this->category();
+        $timestamp = now()->startOfSecond();
+
+        for ($i = 1; $i <= 25; $i++) {
+            $product = $this->product($category, [
+                'name' => sprintf('Product %02d', $i),
+                'slug' => sprintf('product-%02d', $i),
+            ]);
+            Product::query()->whereKey($product->id)->update([
+                'created_at' => $timestamp,
+                'updated_at' => $timestamp,
+            ]);
+        }
+
+        $page1 = $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?per_page=10&page=1')
+            ->assertOk()
+            ->assertJsonCount(10, 'data.items')
+            ->assertJsonPath('data.pagination.current_page', 1)
+            ->assertJsonPath('data.pagination.per_page', 10)
+            ->assertJsonPath('data.pagination.total', 25)
+            ->assertJsonPath('data.pagination.last_page', 3)
+            ->assertJsonPath('data.pagination.total_pages', 3);
+
+        $page2 = $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?per_page=10&page=2')
+            ->assertOk()
+            ->assertJsonCount(10, 'data.items')
+            ->assertJsonPath('data.pagination.current_page', 2);
+
+        $page1Ids = collect($page1->json('data.items'))->pluck('id')->all();
+        $page2Ids = collect($page2->json('data.items'))->pluck('id')->all();
+        $this->assertSame([], array_values(array_intersect($page1Ids, $page2Ids)));
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?per_page=20&page=1')
+            ->assertOk()
+            ->assertJsonCount(20, 'data.items')
+            ->assertJsonPath('data.pagination.last_page', 2)
+            ->assertJsonPath('data.pagination.total_pages', 2);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?per_page=20&page=2')
+            ->assertOk()
+            ->assertJsonCount(5, 'data.items')
+            ->assertJsonPath('data.pagination.current_page', 2);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?page=0')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('page');
+    }
+
     private function category(): Category
     {
         return Category::query()->create([

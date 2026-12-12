@@ -5,8 +5,17 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Api\BaseController;
 use App\Http\Resources\ProductResource;
 use App\Models\Product\Product;
+use App\Services\Admin\AuditEventService;
+use App\Services\Catalog\CatalogCache;
+use App\Services\Sourcing\ProductPricingService;
+use App\Services\Sourcing\ProductPublicationGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Throwable;
+use UnexpectedValueException;
 
 class ProductController extends BaseController
 {
@@ -104,5 +113,293 @@ class ProductController extends BaseController
             (new ProductResource($product->load(self::DETAIL_RELATIONS)))->resolve($request),
             'Product restored.',
         );
+    }
+
+    public function bulkStatus(
+        Request $request,
+        ProductPublicationGuard $publicationGuard,
+        CatalogCache $catalogCache,
+        AuditEventService $auditEvents,
+    ): JsonResponse {
+        $data = $request->validate([
+            'product_ids' => ['required', 'array', 'min:1', 'max:500'],
+            'product_ids.*' => ['required', 'integer', 'min:1'],
+            'status' => ['required', 'string', Rule::in(['draft', 'active', 'archived'])],
+        ]);
+
+        $ids = array_values(array_unique(array_map('intval', $data['product_ids'])));
+        $targetStatus = (string) $data['status'];
+        $actor = $request->user('api');
+
+        $result = DB::transaction(function () use ($ids, $targetStatus, $actor, $publicationGuard, $catalogCache, $auditEvents, $request): array {
+            $products = Product::query()
+                ->whereIn('id', $ids)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            $updated = [];
+            $unchanged = [];
+            $failed = [];
+
+            foreach ($ids as $id) {
+                /** @var Product|null $product */
+                $product = $products->get($id);
+                if (! $product) {
+                    $failed[] = [
+                        'id' => $id,
+                        'name' => null,
+                        'reason' => 'Product not found or deleted.',
+                    ];
+
+                    continue;
+                }
+
+                $previousStatus = (string) $product->status;
+                if ($previousStatus === $targetStatus) {
+                    $unchanged[] = [
+                        'id' => $product->id,
+                        'name' => $product->name,
+                        'status' => $previousStatus,
+                    ];
+
+                    continue;
+                }
+
+                if ($targetStatus === 'active') {
+                    try {
+                        $publicationGuard->assertCanActivate($product);
+                    } catch (ValidationException $e) {
+                        $reason = (string) (collect($e->errors())->flatten()->first() ?? 'Product cannot be activated.');
+                        $failed[] = [
+                            'id' => $product->id,
+                            'name' => $product->name,
+                            'reason' => $reason,
+                        ];
+
+                        continue;
+                    }
+                }
+
+                if ($actor !== null) {
+                    $product->recordEditor((int) $actor->id);
+                }
+                $product->status = $targetStatus;
+                $product->saveQuietly();
+
+                $updated[] = [
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'previous_status' => $previousStatus,
+                    'status' => $targetStatus,
+                ];
+            }
+
+            if ($updated !== []) {
+                $catalogCache->invalidateProducts();
+
+                $auditEvents->record(
+                    action: 'product.bulk_status_updated',
+                    actor: $actor,
+                    after: ['status' => $targetStatus],
+                    metadata: [
+                        'product_ids' => array_column($updated, 'id'),
+                        'updated_count' => count($updated),
+                        'unchanged_count' => count($unchanged),
+                        'failed_count' => count($failed),
+                    ],
+                    request: $request,
+                );
+            }
+
+            return [
+                'status' => $targetStatus,
+                'updated_count' => count($updated),
+                'unchanged_count' => count($unchanged),
+                'failed_count' => count($failed),
+                'updated' => $updated,
+                'unchanged' => $unchanged,
+                'failed' => $failed,
+            ];
+        });
+
+        $updatedCount = $result['updated_count'];
+        $message = $updatedCount > 0
+            ? "{$updatedCount} product(s) updated to {$targetStatus}."
+            : 'No products were updated.';
+
+        return $this->success($result, $message);
+    }
+
+    public function bulkRecalculatePrice(
+        Request $request,
+        ProductPricingService $pricing,
+        CatalogCache $catalogCache,
+        AuditEventService $auditEvents,
+    ): JsonResponse {
+        $data = $request->validate([
+            'product_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'product_ids.*' => ['required', 'integer', 'min:1'],
+            'auto_approve' => ['sometimes', 'boolean'],
+        ]);
+
+        $ids = array_values(array_unique(array_map('intval', $data['product_ids'])));
+        $autoApprove = array_key_exists('auto_approve', $data) ? (bool) $data['auto_approve'] : true;
+        $actor = $request->user('api');
+
+        $products = Product::query()
+            ->with(['sources.approvedPriceQuote', 'sources.currentPriceQuote'])
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->get()
+            ->keyBy('id');
+
+        $recalculated = [];
+        $skipped = [];
+        $failed = [];
+        $approvedCount = 0;
+
+        foreach ($ids as $id) {
+            /** @var Product|null $product */
+            $product = $products->get($id);
+            if (! $product) {
+                $failed[] = [
+                    'id' => $id,
+                    'name' => null,
+                    'reason' => 'Product not found or deleted.',
+                ];
+
+                continue;
+            }
+
+            if ($product->sources->isEmpty()) {
+                $skipped[] = [
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'reason' => 'Product has no supplier source to recalculate.',
+                ];
+
+                continue;
+            }
+
+            $previousPrice = (float) $product->price;
+
+            try {
+                $latestSource = null;
+                $proposedNgn = null;
+                $approvedProduct = false;
+                $failureReason = null;
+
+                foreach ($product->sources as $source) {
+                    $updatedSource = $pricing->recalculate($source, [], $actor);
+                    $latestSource = $updatedSource;
+                    $quote = $updatedSource->currentPriceQuote;
+                    $proposedNgn = $quote && is_numeric($quote->proposed_price_ngn)
+                        ? (float) $quote->proposed_price_ngn
+                        : null;
+
+                    if ($updatedSource->pricing_status === 'pending_inputs') {
+                        $missing = is_array($quote?->missing_inputs)
+                            ? implode(', ', $quote->missing_inputs)
+                            : 'supplier price/currency';
+                        $failureReason = "Missing required pricing inputs ({$missing}).";
+                        break;
+                    }
+
+                    if ($updatedSource->pricing_status === 'blocked') {
+                        $reasons = is_array($quote?->blocked_reasons)
+                            ? implode(', ', $quote->blocked_reasons)
+                            : 'pricing policy';
+                        $failureReason = "Blocked by pricing rules ({$reasons}).";
+                        break;
+                    }
+
+                    if ($autoApprove && $actor !== null && $quote && $quote->status === 'proposed' && $proposedNgn !== null && $proposedNgn > 0) {
+                        try {
+                            $updatedSource = $pricing->approve($updatedSource, $actor, $quote->id);
+                        } catch (UnexpectedValueException) {
+                            $product->refresh()->update([
+                                'compare_at_price' => null,
+                                'discount_starts_at' => null,
+                                'discount_ends_at' => null,
+                            ]);
+                            $updatedSource = $pricing->approve(
+                                $updatedSource->fresh(['product', 'currentPriceQuote']),
+                                $actor,
+                                $quote->id,
+                            );
+                        }
+                        $latestSource = $updatedSource;
+                        $approvedProduct = true;
+                    }
+                }
+
+                if ($failureReason !== null) {
+                    $failed[] = [
+                        'id' => $product->id,
+                        'name' => $product->name,
+                        'reason' => $failureReason,
+                    ];
+
+                    continue;
+                }
+
+                $product->refresh();
+                if ($approvedProduct) {
+                    $approvedCount++;
+                }
+
+                $recalculated[] = [
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'previous_price' => $previousPrice,
+                    'new_price' => (float) $product->price,
+                    'proposed_price' => $proposedNgn,
+                    'pricing_status' => (string) ($latestSource?->pricing_status ?? 'pending_approval'),
+                    'approved' => $approvedProduct,
+                ];
+            } catch (Throwable $e) {
+                $failed[] = [
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'reason' => $e->getMessage() ?: 'Price recalculation failed.',
+                ];
+            }
+        }
+
+        if ($recalculated !== []) {
+            $catalogCache->invalidateProducts();
+
+            $auditEvents->record(
+                action: 'product.bulk_price_recalculated',
+                actor: $actor,
+                after: ['auto_approve' => $autoApprove],
+                metadata: [
+                    'product_ids' => array_column($recalculated, 'id'),
+                    'recalculated_count' => count($recalculated),
+                    'approved_count' => $approvedCount,
+                    'skipped_count' => count($skipped),
+                    'failed_count' => count($failed),
+                ],
+                request: $request,
+            );
+        }
+
+        $recalculatedCount = count($recalculated);
+        $message = $recalculatedCount > 0
+            ? "{$recalculatedCount} product(s) recalculated."
+            : 'No products were recalculated.';
+
+        return $this->success([
+            'auto_approve' => $autoApprove,
+            'recalculated_count' => $recalculatedCount,
+            'approved_count' => $approvedCount,
+            'skipped_count' => count($skipped),
+            'failed_count' => count($failed),
+            'recalculated' => $recalculated,
+            'skipped' => $skipped,
+            'failed' => $failed,
+        ], $message);
     }
 }

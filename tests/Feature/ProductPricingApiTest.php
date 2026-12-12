@@ -291,4 +291,124 @@ class ProductPricingApiTest extends TestCase
             ->assertJsonPath('data.profit_markup_basis_points', 7500)
             ->assertJsonPath('data.profit_markup_percentage', 75);
     }
+
+    public function test_admin_can_bulk_recalculate_and_auto_approve_prices_for_multiple_sourced_products(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $active = Product::factory()->create(['name' => 'Active Sourced', 'price' => 400000, 'status' => 'active']);
+        $draft = Product::factory()->create(['name' => 'Draft Sourced', 'price' => 0, 'status' => 'draft']);
+        $manual = Product::factory()->create(['name' => 'Manual Product', 'price' => 50000, 'status' => 'active']);
+
+        $activeSource = ProductSource::factory()->create([
+            'product_id' => $active->id,
+            'supplier_price' => 100,
+            'supplier_currency' => 'USD',
+            'weight_lb' => 1.2,
+            'delivery_days_min' => 2,
+            'delivery_days_max' => 5,
+        ]);
+        $draftSource = ProductSource::factory()->create([
+            'product_id' => $draft->id,
+            'supplier_price' => 100,
+            'supplier_currency' => 'USD',
+            'weight_lb' => 1.2,
+            'delivery_days_min' => 2,
+            'delivery_days_max' => 5,
+        ]);
+
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+        ]);
+
+        $this->actingAs($admin, 'api')
+            ->postJson('/api/v1/admin/products/bulk-recalculate-price', [
+                'product_ids' => [$active->id, $draft->id, $manual->id],
+                'auto_approve' => true,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.auto_approve', true)
+            ->assertJsonPath('data.recalculated_count', 2)
+            ->assertJsonPath('data.approved_count', 2)
+            ->assertJsonPath('data.skipped_count', 1)
+            ->assertJsonPath('data.failed_count', 0)
+            ->assertJsonPath('data.skipped.0.id', $manual->id);
+
+        $this->assertSame('512000.00', $active->fresh()->price);
+        $this->assertSame('512000.00', $draft->fresh()->price);
+        $this->assertSame('50000.00', $manual->fresh()->price);
+        $this->assertSame('approved', $activeSource->fresh()->pricing_status);
+        $this->assertSame('approved', $draftSource->fresh()->pricing_status);
+        $this->assertDatabaseHas('audit_events', [
+            'action' => 'product.bulk_price_recalculated',
+            'actor_id' => $admin->id,
+        ]);
+    }
+
+    public function test_bulk_recalculate_price_without_auto_approve_creates_pending_quotes_and_reports_incomplete_sources(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $complete = Product::factory()->create(['name' => 'Complete Sourced', 'price' => 400000, 'status' => 'active']);
+        $incomplete = Product::factory()->create(['name' => 'Incomplete Sourced', 'price' => 0, 'status' => 'draft']);
+
+        $completeSource = ProductSource::factory()->create([
+            'product_id' => $complete->id,
+            'supplier_price' => 100,
+            'supplier_currency' => 'USD',
+            'weight_lb' => 1.2,
+            'delivery_days_min' => 2,
+            'delivery_days_max' => 5,
+        ]);
+        ProductSource::factory()->create([
+            'product_id' => $incomplete->id,
+            'supplier_price' => null,
+            'weight_lb' => null,
+            'delivery_days_max' => null,
+        ]);
+
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+        ]);
+
+        $response = $this->actingAs($admin, 'api')
+            ->postJson('/api/v1/admin/products/bulk-recalculate-price', [
+                'product_ids' => [$complete->id, $incomplete->id],
+                'auto_approve' => false,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.auto_approve', false)
+            ->assertJsonPath('data.recalculated_count', 1)
+            ->assertJsonPath('data.approved_count', 0)
+            ->assertJsonPath('data.failed_count', 1)
+            ->assertJsonPath('data.failed.0.id', $incomplete->id);
+
+        $this->assertStringContainsString('supplier_price', (string) $response->json('data.failed.0.reason'));
+        $this->assertSame('400000.00', $complete->fresh()->price);
+        $this->assertSame('pending_approval', $completeSource->fresh()->pricing_status);
+    }
+
+    public function test_bulk_recalculate_price_validates_payload_and_forbids_non_admin(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $user = User::factory()->create();
+        $product = Product::factory()->create();
+
+        $this->actingAs($admin, 'api')
+            ->postJson('/api/v1/admin/products/bulk-recalculate-price', [
+                'product_ids' => [],
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('product_ids');
+
+        $this->actingAs($user, 'api')
+            ->postJson('/api/v1/admin/products/bulk-recalculate-price', [
+                'product_ids' => [$product->id],
+            ])
+            ->assertForbidden();
+    }
 }

@@ -176,6 +176,110 @@ class AdminProductApiTest extends TestCase
         $this->assertSame(1, $product->variants()->count());
     }
 
+    public function test_admin_can_bulk_update_product_statuses_across_draft_active_and_archived(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = $this->category();
+        $draft = $this->product($category, ['name' => 'Draft Item', 'slug' => 'draft-item', 'status' => 'draft']);
+        $archived = $this->product($category, ['name' => 'Archived Item', 'slug' => 'archived-item', 'status' => 'archived']);
+        $active = $this->product($category, ['name' => 'Already Active', 'slug' => 'already-active', 'status' => 'active']);
+
+        $this->actingAs($admin, 'api')
+            ->patchJson('/api/v1/admin/products/bulk-status', [
+                'product_ids' => [$draft->id, $archived->id, $active->id],
+                'status' => 'active',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'active')
+            ->assertJsonPath('data.updated_count', 2)
+            ->assertJsonPath('data.unchanged_count', 1)
+            ->assertJsonPath('data.failed_count', 0);
+
+        $this->assertSame('active', $draft->fresh()->status);
+        $this->assertSame('active', $archived->fresh()->status);
+        $this->assertContains($admin->id, $draft->fresh()->updated_by ?? []);
+        $this->assertDatabaseHas('audit_events', [
+            'action' => 'product.bulk_status_updated',
+            'actor_id' => $admin->id,
+        ]);
+
+        $this->actingAs($admin, 'api')
+            ->patchJson('/api/v1/admin/products/bulk-status', [
+                'product_ids' => [$draft->id, $active->id],
+                'status' => 'archived',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.updated_count', 2)
+            ->assertJsonPath('data.failed_count', 0);
+
+        $this->assertSame('archived', $draft->fresh()->status);
+        $this->assertSame('archived', $active->fresh()->status);
+
+        $this->actingAs($admin, 'api')
+            ->patchJson('/api/v1/admin/products/bulk-status', [
+                'product_ids' => [$draft->id],
+                'status' => 'draft',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.updated_count', 1);
+
+        $this->assertSame('draft', $draft->fresh()->status);
+    }
+
+    public function test_bulk_status_activation_blocks_unapproved_sourced_products_without_blocking_valid_ones(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = $this->category();
+        $regular = $this->product($category, ['name' => 'Regular Draft', 'slug' => 'regular-draft', 'status' => 'draft']);
+        $sourced = $this->product($category, ['name' => 'Sourced Draft', 'slug' => 'sourced-draft', 'status' => 'draft']);
+        $sourced->sources()->create([
+            'supplier' => 'amazon',
+            'external_product_id' => 'B0UNAPPROVED',
+            'source_snapshot' => [],
+            'pricing_status' => 'pending_approval',
+        ]);
+
+        $response = $this->actingAs($admin, 'api')
+            ->patchJson('/api/v1/admin/products/bulk-status', [
+                'product_ids' => [$regular->id, $sourced->id],
+                'status' => 'active',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.updated_count', 1)
+            ->assertJsonPath('data.failed_count', 1)
+            ->assertJsonPath('data.failed.0.id', $sourced->id);
+
+        $this->assertStringContainsString(
+            'Approve the latest complete supplier price',
+            (string) $response->json('data.failed.0.reason')
+        );
+        $this->assertSame('active', $regular->fresh()->status);
+        $this->assertSame('draft', $sourced->fresh()->status);
+    }
+
+    public function test_bulk_status_validates_payload_and_forbids_non_admin(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $user = User::factory()->create();
+        $category = $this->category();
+        $product = $this->product($category, ['status' => 'draft']);
+
+        $this->actingAs($admin, 'api')
+            ->patchJson('/api/v1/admin/products/bulk-status', [
+                'product_ids' => [$product->id],
+                'status' => 'invalid_status',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('status');
+
+        $this->actingAs($user, 'api')
+            ->patchJson('/api/v1/admin/products/bulk-status', [
+                'product_ids' => [$product->id],
+                'status' => 'active',
+            ])
+            ->assertForbidden();
+    }
+
     private function category(): Category
     {
         return Category::query()->create([

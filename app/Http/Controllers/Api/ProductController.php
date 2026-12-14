@@ -258,7 +258,11 @@ class ProductController extends BaseController
     public function show(Request $request, string $product): JsonResponse
     {
         $user = auth('api')->user();
-        $relations = ['category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications'];
+        $relations = ['category.image', 'subcategory.image', 'productImages', 'variants', 'specifications'];
+        if ($user?->isAdmin()) {
+            $relations[] = 'creator:id,username,email,role';
+            $relations[] = 'creator.profile:id,user_id,first_name,middle_name,last_name';
+        }
 
         $data = $user?->isAdmin()
             ? (new ProductResource($this->productQuery($product)->with($relations)->firstOrFail()))->resolve($request)

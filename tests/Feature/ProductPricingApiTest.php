@@ -83,6 +83,9 @@ class ProductPricingApiTest extends TestCase
             ->assertJsonPath('data.current_price_quote.cost_breakdown.marked_up_supplier_price', 300)
             ->assertJsonPath('data.current_price_quote.cost_breakdown.marked_up_supplier_price_ngn', 480000)
             ->assertJsonPath('data.current_price_quote.cost_breakdown.profit_ngn', 320000)
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.actual_weight_lb', 1.2)
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.chargeable_weight_lb', 2)
+            ->assertJsonPath('data.current_price_quote.cost_breakdown.usd_effective_rate_ngn', 1600)
             ->assertJsonPath('data.current_price_quote.proposed_price_ngn', '512000.00');
 
         $quoteId = $recalculated->json('data.current_price_quote.id');

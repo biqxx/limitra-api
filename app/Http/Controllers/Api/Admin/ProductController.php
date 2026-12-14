@@ -22,6 +22,8 @@ class ProductController extends BaseController
     private const LIST_RELATIONS = [
         'category.image',
         'subcategory.image',
+        'creator:id,username,email,role',
+        'creator.profile:id,user_id,first_name,middle_name,last_name',
         'productImages',
         'variants',
     ];
@@ -29,7 +31,8 @@ class ProductController extends BaseController
     private const DETAIL_RELATIONS = [
         'category.image',
         'subcategory.image',
-        'creator',
+        'creator:id,username,email,role',
+        'creator.profile:id,user_id,first_name,middle_name,last_name',
         'productImages',
         'variants',
         'specifications',

@@ -336,6 +336,63 @@ class AdminProductApiTest extends TestCase
             ->assertJsonValidationErrors('page');
     }
 
+    public function test_admin_product_endpoints_include_creator_while_public_storefront_hides_it(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $staff = User::factory()->create([
+            'username' => 'nasiru_staff',
+            'email' => 'nasiru.staff@example.com',
+            'role' => 'staff',
+        ]);
+        $staff->profile()->create([
+            'first_name' => 'Nasiru',
+            'last_name' => 'Test',
+        ]);
+        $customer = User::factory()->create(['role' => 'user']);
+        $category = $this->category();
+        $product = $this->product($category, [
+            'name' => 'Staff Uploaded Item',
+            'slug' => 'staff-uploaded-item',
+            'status' => 'active',
+            'created_by' => $staff->id,
+        ]);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products')
+            ->assertOk()
+            ->assertJsonPath('data.items.0.created_by', $staff->id)
+            ->assertJsonPath('data.items.0.creator.id', $staff->id)
+            ->assertJsonPath('data.items.0.creator.username', 'nasiru_staff')
+            ->assertJsonPath('data.items.0.creator.name', 'Nasiru Test')
+            ->assertJsonPath('data.items.0.creator.email', 'nasiru.staff@example.com')
+            ->assertJsonPath('data.items.0.creator.role', 'staff');
+
+        $this->actingAs($admin, 'api')
+            ->getJson("/api/v1/admin/products/{$product->id}")
+            ->assertOk()
+            ->assertJsonPath('data.created_by', $staff->id)
+            ->assertJsonPath('data.creator.username', 'nasiru_staff')
+            ->assertJsonPath('data.creator.name', 'Nasiru Test');
+
+        $publicList = $this->getJson('/api/v1/products')->assertOk()->json('data.items.0');
+        $this->assertArrayNotHasKey('creator', $publicList);
+        $this->assertArrayNotHasKey('created_by', $publicList);
+        $this->assertArrayNotHasKey('updated_by', $publicList);
+
+        $publicShow = $this->getJson("/api/v1/products/{$product->id}")->assertOk()->json('data');
+        $this->assertArrayNotHasKey('creator', $publicShow);
+        $this->assertArrayNotHasKey('created_by', $publicShow);
+        $this->assertArrayNotHasKey('updated_by', $publicShow);
+
+        $customerShow = $this->actingAs($customer, 'api')
+            ->getJson("/api/v1/products/{$product->id}")
+            ->assertOk()
+            ->json('data');
+        $this->assertArrayNotHasKey('creator', $customerShow);
+        $this->assertArrayNotHasKey('created_by', $customerShow);
+        $this->assertArrayNotHasKey('updated_by', $customerShow);
+    }
+
     private function category(): Category
     {
         return Category::query()->create([

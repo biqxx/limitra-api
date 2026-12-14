@@ -10,6 +10,7 @@ class ProductResource extends JsonResource
     public function toArray(Request $request): array
     {
         $discountActive = $this->resource->hasActiveDiscount();
+        $isAdminContext = $request->is('api/v1/admin/*') || ($request->user('api')?->isAdmin() ?? false);
 
         return [
             'id' => $this->id,
@@ -78,11 +79,20 @@ class ProductResource extends JsonResource
             'category' => new CategoryResource($this->whenLoaded('category')),
             'subcategory' => new CategoryResource($this->whenLoaded('subcategory')),
 
-            // Audit fields — included in admin/detail contexts when the
-            // creator relationship is explicitly loaded.
-            'created_by' => $this->created_by,
-            'creator' => new UserResource($this->whenLoaded('creator')),
-            'updated_by' => $this->updated_by ?? [],  // array of user IDs
+            // Audit fields — included only in admin/staff contexts, never in
+            // public storefront responses.
+            'created_by' => $this->when($isAdminContext, $this->created_by),
+            'creator' => $this->when(
+                $isAdminContext && $this->relationLoaded('creator') && $this->creator !== null,
+                fn () => [
+                    'id' => $this->creator->id,
+                    'username' => $this->creator->username,
+                    'name' => $this->creator->profile?->full_name ?: $this->creator->username,
+                    'email' => $this->creator->email,
+                    'role' => $this->creator->role,
+                ],
+            ),
+            'updated_by' => $this->when($isAdminContext, $this->updated_by ?? []),  // array of user IDs
 
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,

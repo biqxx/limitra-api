@@ -6,7 +6,10 @@ use App\Http\Middleware\TrackAnalytics;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
 use App\Models\Product\ProductSource;
+use App\Models\Product\ProductVariant;
 use App\Models\User;
+use App\Services\Currency\CurrencyExchangeService;
+use App\Services\Sourcing\ProductPricingService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -413,5 +416,257 @@ class ProductPricingApiTest extends TestCase
                 'product_ids' => [$product->id],
             ])
             ->assertForbidden();
+    }
+
+    public function test_currency_exchange_service_market_rate_to_usd_and_convert_to_usd(): void
+    {
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+            'https://rates.test/v6/latest/EUR' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1650],
+            ]),
+            'https://rates.test/v6/latest/GBP' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1950],
+            ]),
+        ]);
+
+        $service = app(CurrencyExchangeService::class);
+
+        $this->assertSame(1.0, $service->marketRateToUsd('usd'));
+        $this->assertEqualsWithDelta(1.1, $service->marketRateToUsd('EUR'), 0.000001);
+        $this->assertEqualsWithDelta(1.3, $service->marketRateToUsd('GBP'), 0.000001);
+        $this->assertEqualsWithDelta(1 / 1500, $service->marketRateToUsd('NGN'), 0.0000001);
+
+        $this->assertSame(110.0, $service->convertToUsd(100, 'EUR'));
+        $this->assertSame(130.0, $service->convertToUsd(100, 'GBP'));
+        $this->assertSame(100.0, $service->convertToUsd(150000, 'NGN'));
+        $this->assertSame(0.0, $service->convertToUsd(0, 'EUR'));
+    }
+
+    public function test_product_pricing_service_normalizes_non_usd_payloads_variants_and_shipping_to_usd(): void
+    {
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+            'https://rates.test/v6/latest/EUR' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1650],
+            ]),
+            'https://rates.test/v6/latest/GBP' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1950],
+            ]),
+        ]);
+
+        $pricing = app(ProductPricingService::class);
+
+        $normalized = $pricing->normalizeToUsd([
+            'price' => 100,
+            'original_price' => 120,
+            'shipping_price' => 10,
+            'currency' => 'eur',
+            'variants' => [
+                ['label' => 'Size', 'value' => 'M', 'price' => 100, 'original_price' => 120],
+                ['label' => 'Size', 'value' => 'L', 'price' => 100, 'currency' => 'GBP'],
+            ],
+        ]);
+
+        $this->assertSame('USD', $normalized['currency']);
+        $this->assertSame(110.0, $normalized['price']);
+        $this->assertSame(132.0, $normalized['original_price']);
+        $this->assertSame(11.0, $normalized['shipping_price']);
+        $this->assertSame('EUR', $normalized['original_supplier_currency']);
+        $this->assertSame(100.0, $normalized['original_supplier_price']);
+        $this->assertSame(1.1, $normalized['fx_rate_to_usd']);
+        $this->assertSame('USD', $normalized['variants'][0]['currency']);
+        $this->assertSame(110.0, $normalized['variants'][0]['price']);
+        $this->assertSame(132.0, $normalized['variants'][0]['original_price']);
+        $this->assertSame('USD', $normalized['variants'][1]['currency']);
+        $this->assertSame(130.0, $normalized['variants'][1]['price']);
+    }
+
+    public function test_prepare_quote_does_not_add_fx_buffer_for_ngn(): void
+    {
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+        ]);
+
+        $pricing = app(ProductPricingService::class);
+        $quote = $pricing->prepareQuote([
+            'price' => 150000,
+            'currency' => 'NGN',
+            'weight_lb' => 1.0,
+        ]);
+
+        $this->assertSame('USD', $quote['supplier_currency']);
+        $this->assertSame(100.0, $quote['supplier_price']);
+        $this->assertSame(504000.0, $quote['proposed_price_ngn']);
+
+        $defenseInDepthPricing = new class(
+            app(CurrencyExchangeService::class),
+            app(\App\Services\Admin\AuditEventService::class),
+        ) extends ProductPricingService {
+            public function normalizeToUsd(array $supplierProduct, ?array $context = null): array
+            {
+                return $supplierProduct;
+            }
+        };
+
+        $ngnQuote = $defenseInDepthPricing->prepareQuote([
+            'price' => 150000,
+            'currency' => 'NGN',
+            'weight_lb' => 1.0,
+        ]);
+
+        $this->assertSame('NGN', $ngnQuote['supplier_currency']);
+        $this->assertSame(1.0, $ngnQuote['cost_breakdown']['supplier_market_rate_ngn']);
+        $this->assertSame(1.0, $ngnQuote['cost_breakdown']['supplier_effective_rate_ngn']);
+    }
+
+    public function test_extension_import_normalizes_eur_gbp_and_ngn_sources_to_usd(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = Category::factory()->create();
+
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+            'https://rates.test/v6/latest/EUR' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1650],
+            ]),
+            'https://rates.test/v6/latest/GBP' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1950],
+            ]),
+        ]);
+
+        $cases = [
+            ['currency' => 'EUR', 'external_id' => 'ext-eur-1', 'price' => 100, 'expected_usd' => 110.0, 'variant_price' => 120, 'expected_var_usd' => 132.0],
+            ['currency' => 'GBP', 'external_id' => 'ext-gbp-1', 'price' => 100, 'expected_usd' => 130.0, 'variant_price' => 100, 'expected_var_usd' => 130.0],
+            ['currency' => 'NGN', 'external_id' => 'ext-ngn-1', 'price' => 150000, 'expected_usd' => 100.0, 'variant_price' => 300000, 'expected_var_usd' => 200.0],
+        ];
+
+        foreach ($cases as $case) {
+            $response = $this->actingAs($admin, 'api')
+                ->postJson('/api/v1/admin/sourcing/extension-import', [
+                    'source' => 'ebay',
+                    'external_product_id' => $case['external_id'],
+                    'category_id' => $category->id,
+                    'name' => 'Imported '.$case['currency'].' Item',
+                    'price' => $case['price'],
+                    'currency' => $case['currency'],
+                    'weight_lb' => 1.0,
+                    'variants' => [
+                        [
+                            'label' => 'Size',
+                            'value' => 'Default',
+                            'price' => $case['variant_price'],
+                            'currency' => $case['currency'],
+                        ],
+                    ],
+                ])
+                ->assertCreated()
+                ->assertJsonPath('data.supplier_currency', 'USD');
+
+            $this->assertEqualsWithDelta($case['expected_usd'], (float) $response->json('data.supplier_price'), 0.01);
+
+            $source = ProductSource::query()->where('external_product_id', $case['external_id'])->firstOrFail();
+            $this->assertSame('USD', $source->supplier_currency);
+            $this->assertEqualsWithDelta($case['expected_usd'], (float) $source->supplier_price, 0.01);
+            $this->assertSame($case['currency'], $source->source_snapshot['original_supplier_currency']);
+            $this->assertSame('USD', $source->source_snapshot['currency']);
+            $this->assertSame('USD', $source->variants[0]['currency']);
+            $this->assertEqualsWithDelta($case['expected_var_usd'], (float) $source->variants[0]['price'], 0.01);
+        }
+    }
+
+    public function test_normalize_supplier_currency_command_dry_run_and_live_reprice(): void
+    {
+        $category = Category::factory()->create(['profit_markup_basis_points' => 10000]);
+        $product = Product::factory()->create([
+            'category_id' => $category->id,
+            'price' => 0,
+            'status' => 'active',
+        ]);
+        $variant = ProductVariant::query()->create([
+            'product_id' => $product->id,
+            'sku' => 'NGN-FIX-VAR-1',
+            'attributes' => ['Size' => 'Standard'],
+            'price' => 0,
+            'stock' => 5,
+            'status' => 'active',
+        ]);
+        $source = ProductSource::factory()->create([
+            'product_id' => $product->id,
+            'supplier_price' => 15000000, // NGN in minor cents -> /100 = 150000 NGN -> 100 USD
+            'supplier_currency' => 'NGN',
+            'pricing_status' => 'approved',
+            'weight_lb' => 1.0,
+            'variants' => [
+                ['variant_id' => $variant->id, 'sku' => $variant->sku, 'price' => 15000000, 'currency' => 'NGN'],
+            ],
+            'source_snapshot' => [
+                'price' => 15000000,
+                'currency' => 'NGN',
+            ],
+        ]);
+
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+            'https://rates.test/v6/latest/EUR' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1650],
+            ]),
+            'https://rates.test/v6/latest/GBP' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1950],
+            ]),
+        ]);
+
+        $this->artisan('sourcing:normalize-currency-usd', [
+            '--dry-run' => true,
+            '--fix-ngn-cents' => true,
+        ])->assertSuccessful();
+
+        $this->assertSame('NGN', $source->fresh()->supplier_currency);
+
+        $backupPath = storage_path('app/test-currency-backup.json');
+        @unlink($backupPath);
+
+        $this->artisan('sourcing:normalize-currency-usd', [
+            '--reprice' => true,
+            '--fix-ngn-cents' => true,
+            '--backup' => $backupPath,
+            '--ids' => (string) $source->id,
+        ])->assertSuccessful();
+
+        $this->assertFileExists($backupPath);
+        @unlink($backupPath);
+
+        $freshSource = $source->fresh();
+        $this->assertSame('USD', $freshSource->supplier_currency);
+        $this->assertEqualsWithDelta(100.0, (float) $freshSource->supplier_price, 0.01);
+        $this->assertSame('NGN', $freshSource->source_snapshot['original_supplier_currency']);
+        $this->assertTrue($freshSource->source_snapshot['ngn_cents_fixed']);
+        $this->assertSame('USD', $freshSource->variants[0]['currency']);
+        $this->assertEqualsWithDelta(100.0, (float) $freshSource->variants[0]['price'], 0.01);
+        $this->assertSame('344000.00', $product->fresh()->price);
+        $this->assertSame('344000.00', $variant->fresh()->price);
     }
 }

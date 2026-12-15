@@ -99,6 +99,100 @@ class ProductPricingService
     }
 
     /**
+     * Normalize supplier product and variant prices from their source currency into USD.
+     *
+     * @param  array<string, mixed>  $supplierProduct
+     * @param  array{rates?: array<string, float>}|null  $context
+     * @return array<string, mixed>
+     */
+    public function normalizeToUsd(array $supplierProduct, ?array $context = null): array
+    {
+        $preloadedRates = is_array($context['rates'] ?? null) ? $context['rates'] : [];
+        $resolveRateToUsd = function (string $currency) use ($preloadedRates): float {
+            if ($currency === 'USD') {
+                return 1.0;
+            }
+
+            if (
+                array_key_exists('USD', $preloadedRates)
+                && array_key_exists($currency, $preloadedRates)
+                && (float) $preloadedRates['USD'] > 0
+            ) {
+                return (float) $preloadedRates[$currency] / (float) $preloadedRates['USD'];
+            }
+
+            return $this->exchangeRates->marketRateToUsd($currency);
+        };
+
+        $rawCurrency = strtoupper(trim((string) ($supplierProduct['currency'] ?? '')));
+
+        if ($rawCurrency === '') {
+            return $supplierProduct;
+        }
+
+        if (preg_match('/^[A-Z]{3}$/', $rawCurrency) === 1) {
+            $rateToUsd = null;
+
+            if ($rawCurrency !== 'USD') {
+                $rateToUsd = $resolveRateToUsd($rawCurrency);
+
+                if (! isset($supplierProduct['original_supplier_currency'])) {
+                    $supplierProduct['original_supplier_currency'] = $rawCurrency;
+                }
+
+                if (! isset($supplierProduct['original_supplier_price']) && is_numeric($supplierProduct['price'] ?? null)) {
+                    $supplierProduct['original_supplier_price'] = (float) $supplierProduct['price'];
+                }
+
+                $supplierProduct['fx_rate_to_usd'] = round($rateToUsd, 8);
+
+                foreach (['price', 'original_price', 'shipping_price'] as $priceField) {
+                    if (
+                        isset($supplierProduct[$priceField])
+                        && is_numeric($supplierProduct[$priceField])
+                        && (float) $supplierProduct[$priceField] > 0
+                    ) {
+                        $supplierProduct[$priceField] = round((float) $supplierProduct[$priceField] * $rateToUsd, 2);
+                    }
+                }
+            }
+
+            $supplierProduct['currency'] = 'USD';
+
+            if (is_array($supplierProduct['variants'] ?? null)) {
+                foreach ($supplierProduct['variants'] as $key => $variant) {
+                    if (! is_array($variant)) {
+                        continue;
+                    }
+
+                    $varCurrency = strtoupper(trim((string) ($variant['currency'] ?? $rawCurrency))) ?: $rawCurrency;
+
+                    if (preg_match('/^[A-Z]{3}$/', $varCurrency) === 1 && $varCurrency !== 'USD') {
+                        $varRate = $varCurrency === $rawCurrency && $rateToUsd !== null
+                            ? $rateToUsd
+                            : $resolveRateToUsd($varCurrency);
+
+                        foreach (['price', 'original_price'] as $priceField) {
+                            if (
+                                isset($variant[$priceField])
+                                && is_numeric($variant[$priceField])
+                                && (float) $variant[$priceField] > 0
+                            ) {
+                                $variant[$priceField] = round((float) $variant[$priceField] * $varRate, 2);
+                            }
+                        }
+                    }
+
+                    $variant['currency'] = 'USD';
+                    $supplierProduct['variants'][$key] = $variant;
+                }
+            }
+        }
+
+        return $supplierProduct;
+    }
+
+    /**
      * @param  array<string, mixed>  $supplierProduct
      * @param  array<string, mixed>  $catalogContent
      * @param  array{rules?: array<string, mixed>, rules_version?: string, categories?: Collection<int, Category>, rates?: array<string, float>}|null  $context
@@ -124,6 +218,8 @@ class ProductPricingService
             $rules['category_pricing'] = $categorySnapshot;
             $rulesVersion = hash('sha256', $rulesVersion.':'.json_encode($categorySnapshot, JSON_THROW_ON_ERROR));
         }
+
+        $supplierProduct = $this->normalizeToUsd($supplierProduct, $context);
         $supplierPrice = $this->positiveFloat($supplierProduct['price'] ?? null);
         $supplierCurrency = strtoupper(trim((string) ($supplierProduct['currency'] ?? '')));
         $weightLb = $this->positiveFloat($supplierProduct['weight_lb'] ?? null);
@@ -186,7 +282,7 @@ class ProductPricingService
         $supplierMarketRate = array_key_exists($supplierCurrency, $preloadedRates)
             ? (float) $preloadedRates[$supplierCurrency]
             : $this->exchangeRates->marketRateToNaira($supplierCurrency);
-        $supplierEffectiveRate = $supplierMarketRate + $fxBuffer;
+        $supplierEffectiveRate = $supplierCurrency === 'NGN' ? 1.0 : ($supplierMarketRate + $fxBuffer);
         $usdMarketRate = $supplierCurrency === 'USD'
             ? $supplierMarketRate
             : (array_key_exists('USD', $preloadedRates)
@@ -352,6 +448,7 @@ class ProductPricingService
             'us_delivery_days_min' => $overrides['delivery_days_min'] ?? $source->delivery_days_min,
             'us_delivery_days_max' => $overrides['delivery_days_max'] ?? $source->delivery_days_max,
         ]);
+        $supplierProduct = $this->normalizeToUsd($supplierProduct);
         $prepared = $this->prepareQuote($supplierProduct, [
             'name' => $source->product?->name,
             'description' => $source->product?->description,
@@ -392,6 +489,7 @@ class ProductPricingService
         if (isset($source->source_snapshot['extension_discount_percentage'])) {
             $supplierProduct['extension_discount_percentage'] = $source->source_snapshot['extension_discount_percentage'];
         }
+        $supplierProduct = $this->normalizeToUsd($supplierProduct);
         $source->source_snapshot = $supplierProduct;
         $source->save();
 
@@ -513,6 +611,8 @@ class ProductPricingService
             $currentQuote !== null
             && $prepared['status'] === 'proposed'
             && is_array($preparedBreakdown)
+            && $currentQuote->supplier_currency === $prepared['supplier_currency']
+            && round((float) $currentQuote->supplier_price, 4) === round((float) ($prepared['supplier_price'] ?? 0), 4)
             && $currentQuote->rules_version === $prepared['rules_version']
             && (float) ($currentQuote->cost_breakdown['supplier_market_rate_ngn'] ?? -1) === (float) ($preparedBreakdown['supplier_market_rate_ngn'] ?? -2)
             && (float) ($currentQuote->cost_breakdown['usd_market_rate_ngn'] ?? -1) === (float) ($preparedBreakdown['usd_market_rate_ngn'] ?? -2)

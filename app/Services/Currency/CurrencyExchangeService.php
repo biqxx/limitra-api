@@ -68,6 +68,34 @@ class CurrencyExchangeService
         return $rate;
     }
 
+    public function marketRateToUsd(string $sourceCurrency, bool $forceRefresh = false): float
+    {
+        $currency = $this->normaliseCurrency($sourceCurrency);
+
+        if ($currency === 'USD') {
+            return 1.0;
+        }
+
+        $usdToNgn = $this->marketRateToNaira('USD', $forceRefresh);
+
+        if ($usdToNgn <= 0) {
+            throw new RuntimeException('Invalid USD exchange rate.');
+        }
+
+        $sourceToNgn = $this->marketRateToNaira($currency, $forceRefresh);
+
+        return $sourceToNgn / $usdToNgn;
+    }
+
+    public function convertToUsd(float $amount, string $sourceCurrency, bool $forceRefresh = false): float
+    {
+        if ($amount <= 0) {
+            return 0.0;
+        }
+
+        return round($amount * $this->marketRateToUsd($sourceCurrency, $forceRefresh), 2);
+    }
+
     private function fetchMarketRate(string $sourceCurrency): float
     {
         $baseUrl = rtrim((string) config('services.exchange_rates.base_url'), '/');

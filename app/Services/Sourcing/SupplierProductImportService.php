@@ -31,6 +31,12 @@ class SupplierProductImportService
     ): ProductSource {
         $this->assertSupplierProductCanBeImported($supplierProduct);
 
+        if (empty($supplierProduct['variants']) && ! empty($attributes['variants']) && is_array($attributes['variants'])) {
+            $supplierProduct['variants'] = $attributes['variants'];
+        }
+
+        $supplierProduct = $this->pricing->normalizeToUsd($supplierProduct);
+
         $supplier = $attributes['source'];
         $externalProductId = $attributes['external_product_id'];
         $name = trim((string) ($attributes['name'] ?? $supplierProduct['title'] ?? ''));
@@ -492,6 +498,7 @@ class SupplierProductImportService
                 'selected_options' => $attributes,
                 'attributes' => $attributes,
                 'price' => $varSupplierPrice > 0 ? $varSupplierPrice : null,
+                'currency' => 'USD',
                 'proposed_price_ngn' => $ngnPrice,
                 'available' => $available,
                 'stock' => $stock,

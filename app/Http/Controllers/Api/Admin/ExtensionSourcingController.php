@@ -61,6 +61,19 @@ class ExtensionSourcingController extends BaseController
 
         $supplierProduct = $this->normalizeSupplierPayload($data);
         $aiWarning = null;
+        $pricingWarning = null;
+
+        if (
+            strtoupper((string) ($supplierProduct['currency'] ?? '')) !== 'USD'
+            && is_numeric($supplierProduct['price'] ?? null)
+            && (float) $supplierProduct['price'] > 0
+        ) {
+            try {
+                $supplierProduct = $pricing->normalizeToUsd($supplierProduct);
+            } catch (Throwable $e) {
+                $pricingWarning = $e->getMessage();
+            }
+        }
         $enhanced = [
             'name' => $supplierProduct['title'],
             'brand' => $supplierProduct['brand'] ?? '',
@@ -94,10 +107,9 @@ class ExtensionSourcingController extends BaseController
         }
 
         $quote = null;
-        $pricingWarning = null;
         $variantsWithNgn = $supplierProduct['variants'];
 
-        if (is_numeric($supplierProduct['price']) && (float) $supplierProduct['price'] > 0) {
+        if ($pricingWarning === null && is_numeric($supplierProduct['price']) && (float) $supplierProduct['price'] > 0) {
             try {
                 $quote = $pricing->prepareQuote($supplierProduct, [
                     'name' => $enhanced['name'],
@@ -206,6 +218,7 @@ class ExtensionSourcingController extends BaseController
             'variants.*.label' => ['nullable', 'string', 'max:255'],
             'variants.*.value' => ['nullable', 'string', 'max:500'],
             'variants.*.price' => ['nullable', 'numeric', 'min:0'],
+            'variants.*.currency' => ['nullable', 'string', 'size:3'],
             'variants.*.proposed_price_ngn' => ['nullable', 'numeric', 'min:0'],
             'variants.*.available' => ['nullable', 'boolean'],
             'variants.*.stock' => ['nullable', 'integer', 'min:0'],
@@ -286,7 +299,7 @@ class ExtensionSourcingController extends BaseController
             'product_url' => $data['product_url'] ?? '',
             'category' => $data['category'] ?? null,
             'category_path' => $data['category_path'] ?? [],
-            'variants' => array_values(array_map(function ($v) use ($defaultPrice): array {
+            'variants' => array_values(array_map(function ($v) use ($defaultPrice, $currency): array {
                 $v = is_array($v) ? $v : [];
                 $rawSelected = is_array($v['selected_options'] ?? null) && $v['selected_options'] !== []
                     ? $v['selected_options']
@@ -299,6 +312,9 @@ class ExtensionSourcingController extends BaseController
                 $variantPrice = isset($v['price']) && is_numeric($v['price']) && (float) $v['price'] > 0
                     ? (float) $v['price']
                     : $defaultPrice;
+                $variantCurrency = isset($v['currency']) && is_string($v['currency']) && trim($v['currency']) !== ''
+                    ? strtoupper(trim($v['currency']))
+                    : $currency;
 
                 return [
                     'id' => isset($v['id']) ? (string) $v['id'] : null,
@@ -306,6 +322,7 @@ class ExtensionSourcingController extends BaseController
                     'label' => (string) ($v['label'] ?? implode(' / ', array_keys($selected)) ?: 'Option'),
                     'value' => (string) ($v['value'] ?? implode(' / ', array_values($selected)) ?: 'Default'),
                     'price' => $variantPrice,
+                    'currency' => $variantCurrency,
                     'proposed_price_ngn' => isset($v['proposed_price_ngn']) && is_numeric($v['proposed_price_ngn']) && (float) $v['proposed_price_ngn'] > 0
                         ? (float) $v['proposed_price_ngn']
                         : null,

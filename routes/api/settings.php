@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\Admin\BusinessSettingController;
+use App\Http\Controllers\Api\Admin\PricingRulesController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['auth:api', 'active.session', 'permission:settings.read'])->prefix('settings')->name('admin.settings.')->group(function () {
@@ -11,3 +12,20 @@ Route::middleware(['auth:api', 'active.session', 'permission:settings.read'])->p
 Route::middleware(['auth:api', 'active.session', 'permission:settings.manage'])
     ->patch('settings', [BusinessSettingController::class, 'update'])
     ->name('admin.settings.update');
+
+Route::middleware(['auth:api', 'active.session'])
+    ->prefix('pricing')
+    ->name('admin.pricing.')
+    ->group(function (): void {
+        Route::post('save', [PricingRulesController::class, 'save'])
+            ->middleware('throttle:30,1')
+            ->name('save');
+
+        Route::middleware('permission:settings.read')->group(function (): void {
+            Route::get('recalculations/latest', [PricingRulesController::class, 'latestRecalculation'])
+                ->name('recalculations.latest');
+            Route::get('recalculations/{run}', [PricingRulesController::class, 'showRecalculation'])
+                ->whereNumber('run')
+                ->name('recalculations.show');
+        });
+    });

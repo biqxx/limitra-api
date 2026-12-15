@@ -6,6 +6,7 @@ use App\Http\Resources\CategoryResource;
 use App\Models\Product\Category;
 use App\Models\Product\ProductSource;
 use App\Services\Catalog\CatalogCache;
+use App\Services\Sourcing\PricingRecalculationDispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -14,7 +15,10 @@ use OpenApi\Attributes as OA;
 
 class CategoryController extends BaseController
 {
-    public function __construct(private readonly CatalogCache $catalogCache) {}
+    public function __construct(
+        private readonly CatalogCache $catalogCache,
+        private readonly PricingRecalculationDispatcher $pricingRecalculation,
+    ) {}
 
     /** Public. GET /categories */
     #[OA\Get(
@@ -202,7 +206,39 @@ class CategoryController extends BaseController
             return $this->error('A category with subcategories cannot become a subcategory.', 422);
         }
 
+        $originalMarkup = $category->profit_markup_basis_points === null
+            ? null
+            : (int) $category->profit_markup_basis_points;
+        $originalParentId = $category->parent_id === null ? null : (int) $category->parent_id;
+
         $category->update($data);
+
+        $newMarkup = $category->profit_markup_basis_points === null
+            ? null
+            : (int) $category->profit_markup_basis_points;
+        $newParentId = $category->parent_id === null ? null : (int) $category->parent_id;
+
+        if ($originalMarkup !== $newMarkup || ($originalParentId !== $newParentId && $newMarkup === null)) {
+            $categoryIds = [];
+            $subcategoryIds = [];
+
+            if ($newParentId !== null) {
+                $subcategoryIds[] = $category->id;
+                if ($originalParentId === null) {
+                    $categoryIds[] = $category->id;
+                }
+            } else {
+                $categoryIds[] = $category->id;
+            }
+
+            $actor = $request->user('api') ?? $request->user();
+            $this->pricingRecalculation->enqueueForChanges(
+                [],
+                $categoryIds,
+                $subcategoryIds,
+                $actor,
+            );
+        }
 
         return $this->success(new CategoryResource($category), 'Category updated.');
     }

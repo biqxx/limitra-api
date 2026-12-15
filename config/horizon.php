@@ -24,6 +24,7 @@ return [
         'redis:analytics' => (int) env('HORIZON_ANALYTICS_LONG_WAIT_SECONDS', 300),
         'redis:maintenance' => (int) env('HORIZON_MAINTENANCE_LONG_WAIT_SECONDS', 300),
         'redis:reports' => (int) env('HORIZON_REPORTS_LONG_WAIT_SECONDS', 300),
+        'redis:pricing' => (int) env('HORIZON_PRICING_LONG_WAIT_SECONDS', 600),
         'redis:default' => (int) env('HORIZON_LONG_WAIT_SECONDS', 60),
     ],
     'trim' => [
@@ -120,6 +121,21 @@ return [
             'balanceMaxShift' => 1,
             'balanceCooldown' => 3,
         ],
+        'supervisor-pricing' => [
+            'connection' => 'redis',
+            'queue' => ['pricing'],
+            'balance' => 'auto',
+            'autoScalingStrategy' => 'time',
+            'maxProcesses' => 1,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            'tries' => 3,
+            'timeout' => 180,
+            'nice' => 5,
+            'balanceMaxShift' => 1,
+            'balanceCooldown' => 3,
+        ],
         'supervisor-default' => [
             'connection' => 'redis',
             'queue' => ['default'],
@@ -158,6 +174,10 @@ return [
                 'minProcesses' => 1,
                 'maxProcesses' => (int) env('HORIZON_MAINTENANCE_MAX_PROCESSES', 1),
             ],
+            'supervisor-pricing' => [
+                'minProcesses' => 1,
+                'maxProcesses' => (int) env('HORIZON_PRICING_MAX_PROCESSES', 1),
+            ],
             'supervisor-default' => [
                 'minProcesses' => 1,
                 'maxProcesses' => (int) env('HORIZON_DEFAULT_MAX_PROCESSES', env('HORIZON_MAX_PROCESSES', 2)),
@@ -184,6 +204,10 @@ return [
                 'minProcesses' => 1,
                 'maxProcesses' => (int) env('HORIZON_MAINTENANCE_MAX_PROCESSES', 1),
             ],
+            'supervisor-pricing' => [
+                'minProcesses' => 1,
+                'maxProcesses' => (int) env('HORIZON_PRICING_MAX_PROCESSES', 1),
+            ],
             'supervisor-default' => [
                 'minProcesses' => 1,
                 'maxProcesses' => (int) env('HORIZON_DEFAULT_MAX_PROCESSES', env('HORIZON_MAX_PROCESSES', 1)),
@@ -195,6 +219,7 @@ return [
             'supervisor-ai' => ['maxProcesses' => 1],
             'supervisor-analytics' => ['maxProcesses' => 1],
             'supervisor-maintenance' => ['maxProcesses' => 1],
+            'supervisor-pricing' => ['maxProcesses' => 1],
             'supervisor-default' => [
                 'maxProcesses' => 1,
             ],
@@ -219,6 +244,10 @@ return [
             'supervisor-maintenance' => [
                 'minProcesses' => 1,
                 'maxProcesses' => (int) env('HORIZON_MAINTENANCE_MAX_PROCESSES', 1),
+            ],
+            'supervisor-pricing' => [
+                'minProcesses' => 1,
+                'maxProcesses' => (int) env('HORIZON_PRICING_MAX_PROCESSES', 1),
             ],
             'supervisor-default' => [
                 'minProcesses' => 1,

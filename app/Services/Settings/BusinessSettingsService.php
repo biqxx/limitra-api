@@ -6,6 +6,7 @@ use App\Models\Settings\BusinessSetting;
 use App\Models\Settings\BusinessSettingChange;
 use App\Models\User;
 use App\Services\Admin\AuditEventService;
+use App\Services\Sourcing\PricingRecalculationDispatcher;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -16,7 +17,10 @@ class BusinessSettingsService
 {
     private const CACHE_KEY = 'business_settings.values.v1';
 
-    public function __construct(private readonly AuditEventService $auditEvents) {}
+    public function __construct(
+        private readonly AuditEventService $auditEvents,
+        private readonly PricingRecalculationDispatcher $pricingRecalculation,
+    ) {}
 
     public function value(string $key, mixed $default = null): mixed
     {
@@ -62,7 +66,18 @@ class BusinessSettingsService
      */
     public function update(array $changes, User $actor): Collection
     {
-        $updated = DB::transaction(function () use ($changes, $actor): Collection {
+        return $this->updateWithChangedKeys($changes, $actor, true)['settings'];
+    }
+
+    /**
+     * @param  array<int, array{key: string, value: mixed}>  $changes
+     * @return array{settings: Collection<int, BusinessSetting>, changed_keys: list<string>}
+     */
+    public function updateWithChangedKeys(array $changes, User $actor, bool $dispatchRecalculation = true): array
+    {
+        $changedKeys = [];
+
+        $updated = DB::transaction(function () use ($changes, $actor, &$changedKeys): Collection {
             /** @var Collection<string, BusinessSetting> $settings */
             $settings = BusinessSetting::query()->lockForUpdate()->get()->keyBy('key');
             $prospectiveValues = $settings->mapWithKeys(
@@ -84,7 +99,7 @@ class BusinessSettingsService
 
             $this->validateRelatedValues($prospectiveValues);
 
-            return collect($changes)->map(function (array $change) use ($settings, $actor): BusinessSetting {
+            return collect($changes)->map(function (array $change) use ($settings, $actor, &$changedKeys): BusinessSetting {
                 /** @var BusinessSetting $setting */
                 $setting = $settings->get($change['key']);
                 $oldValue = $setting->value;
@@ -118,6 +133,8 @@ class BusinessSettingsService
                     metadata: ['key' => $setting->key, 'group' => $setting->group],
                 );
 
+                $changedKeys[] = $setting->key;
+
                 return $setting;
             });
         });
@@ -125,7 +142,21 @@ class BusinessSettingsService
         Cache::forget(self::CACHE_KEY);
         Cache::forget('business_settings.public.v1');
 
-        return $updated->each->load('updatedBy');
+        if (DB::connection()->transactionLevel() > 0) {
+            DB::afterCommit(static function (): void {
+                Cache::forget(self::CACHE_KEY);
+                Cache::forget('business_settings.public.v1');
+            });
+        }
+
+        if ($dispatchRecalculation && $changedKeys !== []) {
+            $this->pricingRecalculation->enqueueForChanges($changedKeys, [], [], $actor);
+        }
+
+        return [
+            'settings' => $updated->each->load('updatedBy'),
+            'changed_keys' => array_values(array_unique($changedKeys)),
+        ];
     }
 
     private function validateValue(BusinessSetting $setting, mixed $value, int $index): void

@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -233,6 +234,11 @@ class Product extends Model
     public function sources(): HasMany
     {
         return $this->hasMany(ProductSource::class);
+    }
+
+    public function latestSource(): HasOne
+    {
+        return $this->hasOne(ProductSource::class)->latestOfMany('id');
     }
 
     public function reviews(): HasMany

@@ -669,4 +669,66 @@ class ProductPricingApiTest extends TestCase
         $this->assertSame('344000.00', $product->fresh()->price);
         $this->assertSame('344000.00', $variant->fresh()->price);
     }
+
+    public function test_admin_products_expose_cost_price_and_profit_for_regular_and_discounted_items_but_public_api_hides_them(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $sourced = Product::factory()->create(['name' => 'Sourced Profit Item', 'price' => 0, 'status' => 'active']);
+        $manual = Product::factory()->create(['name' => 'Manual Item', 'price' => 50000, 'status' => 'active']);
+
+        $source = ProductSource::factory()->create([
+            'product_id' => $sourced->id,
+            'supplier_price' => 100,
+            'supplier_currency' => 'USD',
+            'weight_lb' => 1.0,
+            'delivery_days_min' => 2,
+            'delivery_days_max' => 5,
+        ]);
+
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+        ]);
+
+        $pricing = app(\App\Services\Sourcing\ProductPricingService::class);
+        $recalculated = $pricing->recalculate($source, [], $admin);
+        $pricing->approve($recalculated, $admin, $recalculated->current_price_quote_id);
+
+        // Supplier $100 * 1600 = 160,000 + Sales tax $10 * 1600 = 16,000 + Air cargo $5 * 1600 = 8,000 => Cost = 184,000
+        // Selling = 504,000 => Profit = 320,000
+        $adminList = $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?per_page=20&sort_by=id&sort_dir=asc')
+            ->assertOk();
+
+        $items = collect($adminList->json('data.items'))->keyBy('id');
+        $this->assertSame('184000.00', $items[$sourced->id]['cost_price_ngn']);
+        $this->assertSame('320000.00', $items[$sourced->id]['profit_ngn']);
+        $this->assertNull($items[$manual->id]['cost_price_ngn']);
+        $this->assertNull($items[$manual->id]['profit_ngn']);
+
+        // Apply 25% discount => 504,000 * 0.75 = 378,000 => Profit = 378,000 - 184,000 = 194,000
+        $this->actingAs($admin, 'api')
+            ->postJson("/api/v1/admin/products/{$sourced->id}/discount", [
+                'discount_percentage' => 25,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.price', '378000.00')
+            ->assertJsonPath('data.cost_price_ngn', '184000.00')
+            ->assertJsonPath('data.profit_ngn', '194000.00');
+
+        $discountedList = $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?per_page=20')
+            ->assertOk();
+        $discountedItems = collect($discountedList->json('data.items'))->keyBy('id');
+        $this->assertSame('184000.00', $discountedItems[$sourced->id]['cost_price_ngn']);
+        $this->assertSame('194000.00', $discountedItems[$sourced->id]['profit_ngn']);
+
+        // Public catalog must never expose internal cost or profit fields
+        $this->getJson('/api/v1/products')
+            ->assertOk()
+            ->assertJsonMissingPath('data.items.0.cost_price_ngn')
+            ->assertJsonMissingPath('data.items.0.profit_ngn');
+    }
 }

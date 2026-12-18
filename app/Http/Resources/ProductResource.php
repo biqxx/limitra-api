@@ -11,6 +11,11 @@ class ProductResource extends JsonResource
     {
         $discountActive = $this->resource->hasActiveDiscount();
         $isAdminContext = $request->is('api/v1/admin/*') || ($request->user('api')?->isAdmin() ?? false);
+        $costPriceNgn = $isAdminContext ? $this->resolveAdminCostPriceNgn() : null;
+        $sellingPriceNgn = $isAdminContext ? (float) $this->resource->effectivePrice() : 0.0;
+        $profitNgn = ($isAdminContext && $costPriceNgn !== null && $sellingPriceNgn > 0)
+            ? round($sellingPriceNgn - $costPriceNgn, 2)
+            : null;
 
         return [
             'id' => $this->id,
@@ -29,6 +34,8 @@ class ProductResource extends JsonResource
                 : null,
             'discount_percentage' => $this->resource->discountPercentage(),
             'currency' => $this->currency,
+            'cost_price_ngn' => $this->when($isAdminContext, fn () => $costPriceNgn !== null ? number_format($costPriceNgn, 2, '.', '') : null),
+            'profit_ngn' => $this->when($isAdminContext, fn () => $profitNgn !== null ? number_format($profitNgn, 2, '.', '') : null),
             'stock' => $this->stock,
             'low_stock_threshold' => $this->low_stock_threshold,
             'in_stock' => $this->stock > 0,
@@ -98,5 +105,41 @@ class ProductResource extends JsonResource
             'updated_at' => $this->updated_at,
             'deleted_at' => $this->deleted_at,
         ];
+    }
+
+    private function resolveAdminCostPriceNgn(): ?float
+    {
+        $breakdown = null;
+
+        if ($this->relationLoaded('sources') && $this->sources->isNotEmpty()) {
+            $latest = $this->sources->sortByDesc('id')->first();
+            $breakdown = $latest?->approvedPriceQuote?->cost_breakdown
+                ?? $latest?->currentPriceQuote?->cost_breakdown
+                ?? $latest?->cost_breakdown;
+        } elseif ($this->relationLoaded('latestSource') && $this->latestSource !== null) {
+            $breakdown = $this->latestSource->cost_breakdown;
+        }
+
+        if (! is_array($breakdown)) {
+            return null;
+        }
+
+        if (
+            array_key_exists('supplier_cost_ngn', $breakdown)
+            || array_key_exists('air_cargo_ngn', $breakdown)
+            || array_key_exists('sales_tax_ngn', $breakdown)
+        ) {
+            $sum = (float) ($breakdown['supplier_cost_ngn'] ?? 0)
+                + (float) ($breakdown['air_cargo_ngn'] ?? 0)
+                + (float) ($breakdown['sales_tax_ngn'] ?? 0);
+
+            return $sum > 0 ? round($sum, 2) : null;
+        }
+
+        if (isset($breakdown['landed_cost_ngn']) && is_numeric($breakdown['landed_cost_ngn']) && (float) $breakdown['landed_cost_ngn'] > 0) {
+            return round((float) $breakdown['landed_cost_ngn'], 2);
+        }
+
+        return null;
     }
 }

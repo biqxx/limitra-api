@@ -156,6 +156,68 @@ class ProductSearchService
         return $query;
     }
 
+    public function applyProductRelevanceOrder(
+        Builder $query,
+        string $rawTerm,
+        bool $includeAdminFields = false,
+    ): Builder {
+        $term = $this->normalizeTerm($rawTerm);
+        if ($term === '') {
+            return $query;
+        }
+
+        $connection = $query->getConnection();
+        $driver = method_exists($connection, 'getDriverName')
+            ? (string) $connection->getDriverName()
+            : '';
+
+        if ($driver === 'pgsql') {
+            $hasTrgm = $this->hasTrgmSupport($connection);
+            $isNumericId = $includeAdminFields && ctype_digit($term);
+
+            return $this->applyPostgresProductRelevanceOrder($query, $term, $isNumericId, $hasTrgm);
+        }
+
+        $isNumericId = $includeAdminFields && ctype_digit($term);
+
+        return $this->applyFallbackProductRelevanceOrder($query, $term, $isNumericId);
+    }
+
+    public function applyBrandSearch(Builder $query, string $rawTerm): Builder
+    {
+        $term = $this->normalizeTerm($rawTerm);
+        if ($term === '') {
+            return $query;
+        }
+
+        $connection = $query->getConnection();
+        $driver = method_exists($connection, 'getDriverName')
+            ? (string) $connection->getDriverName()
+            : '';
+
+        if ($driver === 'pgsql') {
+            $hasTrgm = $this->hasTrgmSupport($connection);
+            if ($hasTrgm) {
+                $this->configureTrgmThreshold($connection);
+            }
+
+            $contains = '%'.$this->escapePgLike($term).'%';
+            $useTrgm = $hasTrgm && mb_strlen($term) >= 3;
+
+            return $query->where(function (Builder $q) use ($contains, $term, $useTrgm): void {
+                $q->whereRaw('products.brand ILIKE ?', [$contains]);
+
+                if ($useTrgm) {
+                    $q->orWhereRaw('? <% products.brand', [$term]);
+                }
+            });
+        }
+
+        $contains = '%'.$this->escapeFallbackLike($term).'%';
+
+        return $query->whereRaw("LOWER(COALESCE(products.brand, '')) LIKE LOWER(?) ESCAPE '!'", [$contains]);
+    }
+
     private function applyPostgresProductSearch(
         Builder $query,
         ConnectionInterface $connection,
@@ -240,44 +302,59 @@ class ProductSearchService
         });
 
         if ($applyRelevanceOrder) {
-            $cases = [];
-            $bindings = [];
+            $this->applyPostgresProductRelevanceOrder($query, $term, $isNumericId, $hasTrgm);
+        }
 
-            if ($isNumericId) {
-                $cases[] = 'WHEN products.id = ? THEN 1200';
-                $bindings[] = (int) $term;
-            }
+        return $query;
+    }
 
-            $cases[] = 'WHEN LOWER(products.sku) = LOWER(?) THEN 1000';
+    private function applyPostgresProductRelevanceOrder(
+        Builder $query,
+        string $term,
+        bool $isNumericId,
+        bool $hasTrgm,
+    ): Builder {
+        $escaped = $this->escapePgLike($term);
+        $contains = '%'.$escaped.'%';
+        $prefix = $escaped.'%';
+
+        $cases = [];
+        $bindings = [];
+
+        if ($isNumericId) {
+            $cases[] = 'WHEN products.id = ? THEN 1200';
+            $bindings[] = (int) $term;
+        }
+
+        $cases[] = 'WHEN LOWER(products.sku) = LOWER(?) THEN 1000';
+        $bindings[] = $term;
+
+        $cases[] = 'WHEN LOWER(products.name) = LOWER(?) THEN 900';
+        $bindings[] = $term;
+
+        $cases[] = 'WHEN products.name ILIKE ? THEN 500';
+        $bindings[] = $prefix;
+
+        $cases[] = 'WHEN products.brand ILIKE ? THEN 450';
+        $bindings[] = $prefix;
+
+        $cases[] = 'WHEN products.name ILIKE ? THEN 300';
+        $bindings[] = $contains;
+
+        $cases[] = 'WHEN products.brand ILIKE ? THEN 250';
+        $bindings[] = $contains;
+
+        $caseSql = '(CASE '.implode(' ', $cases).' ELSE 0 END)';
+        $ftSql = "(COALESCE(ts_rank_cd(products.search_vector, websearch_to_tsquery('english', ?)), 0) * 150)";
+        $bindings[] = $term;
+
+        if ($hasTrgm) {
+            $trgmSql = '(GREATEST(COALESCE(word_similarity(?, products.name), 0), COALESCE(word_similarity(?, products.brand), 0)) * 100)';
             $bindings[] = $term;
-
-            $cases[] = 'WHEN LOWER(products.name) = LOWER(?) THEN 900';
             $bindings[] = $term;
-
-            $cases[] = 'WHEN products.name ILIKE ? THEN 500';
-            $bindings[] = $prefix;
-
-            $cases[] = 'WHEN products.brand ILIKE ? THEN 450';
-            $bindings[] = $prefix;
-
-            $cases[] = 'WHEN products.name ILIKE ? THEN 300';
-            $bindings[] = $contains;
-
-            $cases[] = 'WHEN products.brand ILIKE ? THEN 250';
-            $bindings[] = $contains;
-
-            $caseSql = '(CASE '.implode(' ', $cases).' ELSE 0 END)';
-            $ftSql = "(COALESCE(ts_rank_cd(products.search_vector, websearch_to_tsquery('english', ?)), 0) * 150)";
-            $bindings[] = $term;
-
-            if ($hasTrgm) {
-                $trgmSql = '(GREATEST(COALESCE(word_similarity(?, products.name), 0), COALESCE(word_similarity(?, products.brand), 0)) * 100)';
-                $bindings[] = $term;
-                $bindings[] = $term;
-                $query->orderByRaw("({$caseSql} + {$ftSql} + {$trgmSql}) DESC", $bindings);
-            } else {
-                $query->orderByRaw("({$caseSql} + {$ftSql}) DESC", $bindings);
-            }
+            $query->orderByRaw("({$caseSql} + {$ftSql} + {$trgmSql}) DESC", $bindings);
+        } else {
+            $query->orderByRaw("({$caseSql} + {$ftSql}) DESC", $bindings);
         }
 
         return $query;
@@ -338,34 +415,48 @@ class ProductSearchService
         });
 
         if ($applyRelevanceOrder) {
-            $cases = [];
-            $bindings = [];
-
-            if ($isNumericId) {
-                $cases[] = 'WHEN products.id = ? THEN 1200';
-                $bindings[] = (int) $term;
-            }
-
-            $cases[] = "WHEN LOWER(COALESCE(products.sku, '')) = LOWER(?) THEN 1000";
-            $bindings[] = $term;
-
-            $cases[] = 'WHEN LOWER(products.name) = LOWER(?) THEN 900';
-            $bindings[] = $term;
-
-            $cases[] = "WHEN LOWER(products.name) LIKE LOWER(?) ESCAPE '!' THEN 500";
-            $bindings[] = $prefix;
-
-            $cases[] = "WHEN LOWER(COALESCE(products.brand, '')) LIKE LOWER(?) ESCAPE '!' THEN 450";
-            $bindings[] = $prefix;
-
-            $cases[] = "WHEN LOWER(products.name) LIKE LOWER(?) ESCAPE '!' THEN 300";
-            $bindings[] = $contains;
-
-            $cases[] = "WHEN LOWER(COALESCE(products.brand, '')) LIKE LOWER(?) ESCAPE '!' THEN 250";
-            $bindings[] = $contains;
-
-            $query->orderByRaw('(CASE '.implode(' ', $cases).' ELSE 0 END) DESC', $bindings);
+            $this->applyFallbackProductRelevanceOrder($query, $term, $isNumericId);
         }
+
+        return $query;
+    }
+
+    private function applyFallbackProductRelevanceOrder(
+        Builder $query,
+        string $term,
+        bool $isNumericId,
+    ): Builder {
+        $escaped = $this->escapeFallbackLike($term);
+        $contains = '%'.$escaped.'%';
+        $prefix = $escaped.'%';
+
+        $cases = [];
+        $bindings = [];
+
+        if ($isNumericId) {
+            $cases[] = 'WHEN products.id = ? THEN 1200';
+            $bindings[] = (int) $term;
+        }
+
+        $cases[] = "WHEN LOWER(COALESCE(products.sku, '')) = LOWER(?) THEN 1000";
+        $bindings[] = $term;
+
+        $cases[] = 'WHEN LOWER(products.name) = LOWER(?) THEN 900';
+        $bindings[] = $term;
+
+        $cases[] = "WHEN LOWER(products.name) LIKE LOWER(?) ESCAPE '!' THEN 500";
+        $bindings[] = $prefix;
+
+        $cases[] = "WHEN LOWER(COALESCE(products.brand, '')) LIKE LOWER(?) ESCAPE '!' THEN 450";
+        $bindings[] = $prefix;
+
+        $cases[] = "WHEN LOWER(products.name) LIKE LOWER(?) ESCAPE '!' THEN 300";
+        $bindings[] = $contains;
+
+        $cases[] = "WHEN LOWER(COALESCE(products.brand, '')) LIKE LOWER(?) ESCAPE '!' THEN 250";
+        $bindings[] = $contains;
+
+        $query->orderByRaw('(CASE '.implode(' ', $cases).' ELSE 0 END) DESC', $bindings);
 
         return $query;
     }

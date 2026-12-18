@@ -15,6 +15,7 @@ use App\AI\Tools\GetProductDetailsTool;
 use App\AI\Tools\GetProductRecommendationsTool;
 use App\AI\Tools\GetRecentOrdersTool;
 use App\AI\Tools\RemoveFromCartTool;
+use App\AI\Tools\SearchProductsTool;
 use App\AI\Tools\ViewCartTool;
 use Illuminate\Support\ServiceProvider;
 
@@ -34,7 +35,8 @@ class AIServiceProvider extends ServiceProvider
             return new AgentService(
                 driver: $app->make(AgentDriver::class),
                 tools: [
-                    new GetProductRecommendationsTool,
+                    $app->make(SearchProductsTool::class),
+                    $app->make(GetProductRecommendationsTool::class),
                     new GetProductDetailsTool,
                     new GetAlternativeProductsTool,
                     new CheckOrderStatusTool,

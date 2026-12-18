@@ -5,10 +5,18 @@ namespace App\AI\Tools;
 use App\AI\Contracts\Tool;
 use App\AI\Data\ToolContext;
 use App\Models\Product\Product;
+use App\Services\Catalog\ProductSearchService;
 use Illuminate\Database\Eloquent\Builder;
 
 class SearchProductsTool implements Tool
 {
+    private readonly ProductSearchService $search;
+
+    public function __construct(?ProductSearchService $search = null)
+    {
+        $this->search = $search ?? new ProductSearchService;
+    }
+
     public function getName(): string
     {
         return 'search_products';
@@ -56,11 +64,13 @@ class SearchProductsTool implements Tool
             ->with([
                 'category:id,name,slug',
                 'subcategory:id,name,slug',
+                'productImages',
                 'specifications:id,product_id,group,name,value',
-                'variants' => fn ($q) => $q->where('status', 'active')->select('id', 'product_id', 'sku', 'attributes', 'price', 'stock', 'status'),
+                'variants' => fn ($q) => $q->where('status', 'active')->select('id', 'product_id', 'sku', 'attributes', 'price', 'compare_at_price', 'stock', 'status'),
             ]);
         $driver = $query->getConnection()->getDriverName();
         $castType = in_array($driver, ['mysql', 'mariadb'], true) ? 'CHAR' : 'TEXT';
+        $likeOp = $this->likeOperator($query);
 
         if ($inStockOnly) {
             $query->where(function (Builder $q): void {
@@ -71,15 +81,23 @@ class SearchProductsTool implements Tool
 
         if (! empty($arguments['category'])) {
             $cat = trim((string) $arguments['category']);
-            $query->where(function (Builder $q) use ($cat): void {
-                $q->whereHas('category', fn (Builder $cq) => $cq->where('name', 'like', "%{$cat}%")->orWhere('slug', 'like', "%{$cat}%"))
-                    ->orWhereHas('subcategory', fn (Builder $sq) => $sq->where('name', 'like', "%{$cat}%")->orWhere('slug', 'like', "%{$cat}%"));
+            $query->where(function (Builder $q) use ($cat, $likeOp): void {
+                $q->whereHas('category', function (Builder $cq) use ($cat, $likeOp): void {
+                    $cq->where(function (Builder $inner) use ($cat, $likeOp): void {
+                        $this->search->applyCategorySearch($inner, $cat, applyRelevanceOrder: false);
+                        $inner->orWhere('slug', $likeOp, "%{$cat}%");
+                    });
+                })->orWhereHas('subcategory', function (Builder $sq) use ($cat, $likeOp): void {
+                    $sq->where(function (Builder $inner) use ($cat, $likeOp): void {
+                        $this->search->applyCategorySearch($inner, $cat, applyRelevanceOrder: false);
+                        $inner->orWhere('slug', $likeOp, "%{$cat}%");
+                    });
+                });
             });
         }
 
         if (! empty($arguments['brand'])) {
-            $brand = trim((string) $arguments['brand']);
-            $query->where('brand', 'like', "%{$brand}%");
+            $this->search->applyBrandSearch($query, trim((string) $arguments['brand']));
         }
 
         if (isset($arguments['min_price']) && is_numeric($arguments['min_price'])) {
@@ -100,48 +118,49 @@ class SearchProductsTool implements Tool
 
         if (! empty($arguments['specification'])) {
             $spec = trim((string) $arguments['specification']);
-            $query->whereHas('specifications', function (Builder $sq) use ($spec): void {
-                $sq->where('name', 'like', "%{$spec}%")
-                    ->orWhere('value', 'like', "%{$spec}%")
-                    ->orWhere('group', 'like', "%{$spec}%");
+            $query->whereHas('specifications', function (Builder $sq) use ($spec, $likeOp): void {
+                $sq->where(function (Builder $inner) use ($spec, $likeOp): void {
+                    $inner->where('name', $likeOp, "%{$spec}%")
+                        ->orWhere('value', $likeOp, "%{$spec}%")
+                        ->orWhere('group', $likeOp, "%{$spec}%");
+                });
             });
         }
 
         if (! empty($arguments['variant'])) {
             $variant = trim((string) $arguments['variant']);
-            $query->whereHas('variants', function (Builder $vq) use ($variant, $inStockOnly, $castType): void {
+            $query->whereHas('variants', function (Builder $vq) use ($variant, $inStockOnly, $castType, $likeOp): void {
                 $vq->where('status', 'active')
                     ->when($inStockOnly, fn (Builder $sq) => $sq->where('stock', '>', 0))
-                    ->where(function (Builder $mq) use ($variant, $castType): void {
-                        $mq->where('sku', 'like', "%{$variant}%")
+                    ->where(function (Builder $mq) use ($variant, $castType, $likeOp): void {
+                        $mq->where('sku', $likeOp, "%{$variant}%")
                             ->orWhereRaw("LOWER(CAST(attributes AS {$castType})) LIKE ?", ['%'.mb_strtolower($variant).'%']);
                     });
             });
         }
 
-        if (! empty($arguments['query'])) {
-            $rawQuery = trim((string) $arguments['query']);
-            $tokens = array_values(array_filter(preg_split('/\s+/', $rawQuery) ?: [], fn (string $t): bool => mb_strlen($t) >= 2));
+        $rawQuery = ! empty($arguments['query']) ? trim((string) $arguments['query']) : '';
 
-            if (empty($tokens)) {
-                $tokens = [$rawQuery];
-            }
-
-            foreach ($tokens as $token) {
-                $lowerToken = mb_strtolower($token);
-                $query->where(function (Builder $q) use ($token, $lowerToken, $castType): void {
-                    $q->where('name', 'like', "%{$token}%")
-                        ->orWhere('brand', 'like', "%{$token}%")
-                        ->orWhere('description', 'like', "%{$token}%")
-                        ->orWhereHas('category', fn (Builder $cq) => $cq->where('name', 'like', "%{$token}%"))
-                        ->orWhereHas('subcategory', fn (Builder $sq) => $sq->where('name', 'like', "%{$token}%"))
-                        ->orWhereHas('specifications', fn (Builder $spq) => $spq->where('name', 'like', "%{$token}%")->orWhere('value', 'like', "%{$token}%"))
-                        ->orWhereHas('variants', fn (Builder $vq) => $vq->where('status', 'active')->where(function (Builder $vm) use ($token, $lowerToken, $castType): void {
-                            $vm->where('sku', 'like', "%{$token}%")
-                                ->orWhereRaw("LOWER(CAST(attributes AS {$castType})) LIKE ?", ["%{$lowerToken}%"]);
-                        }));
-                });
-            }
+        if ($rawQuery !== '') {
+            $lowerQuery = mb_strtolower($rawQuery);
+            $query->where(function (Builder $q) use ($rawQuery, $lowerQuery, $castType, $likeOp): void {
+                $this->search->applyProductSearch($q, $rawQuery, includeAdminFields: false, applyRelevanceOrder: false);
+                $q->orWhereHas('category', fn (Builder $cq) => $this->search->applyCategorySearch($cq, $rawQuery, applyRelevanceOrder: false))
+                    ->orWhereHas('subcategory', fn (Builder $sq) => $this->search->applyCategorySearch($sq, $rawQuery, applyRelevanceOrder: false))
+                    ->orWhereHas('specifications', function (Builder $spq) use ($rawQuery, $likeOp): void {
+                        $spq->where(function (Builder $inner) use ($rawQuery, $likeOp): void {
+                            $inner->where('name', $likeOp, "%{$rawQuery}%")
+                                ->orWhere('value', $likeOp, "%{$rawQuery}%");
+                        });
+                    })
+                    ->orWhereHas('variants', function (Builder $vq) use ($rawQuery, $lowerQuery, $castType, $likeOp): void {
+                        $vq->where('status', 'active')
+                            ->where(function (Builder $vm) use ($rawQuery, $lowerQuery, $castType, $likeOp): void {
+                                $vm->where('sku', $likeOp, "%{$rawQuery}%")
+                                    ->orWhereRaw("LOWER(CAST(attributes AS {$castType})) LIKE ?", ["%{$lowerQuery}%"]);
+                            });
+                    });
+            });
         }
 
         match ($sort) {
@@ -149,13 +168,22 @@ class SearchProductsTool implements Tool
             'price_desc' => $query->orderByDesc('price'),
             'rating' => $query->orderByDesc('average_rating')->orderByDesc('review_count'),
             'newest' => $query->latest('id'),
-            default => $query->orderByDesc('is_featured')->orderByDesc('is_bestseller')->orderByDesc('average_rating')->latest('id'),
+            default => (function () use ($query, $rawQuery): void {
+                if ($rawQuery !== '') {
+                    $this->search->applyProductRelevanceOrder($query, $rawQuery, includeAdminFields: false);
+                }
+
+                $query->orderByDesc('is_featured')
+                    ->orderByDesc('is_bestseller')
+                    ->orderByDesc('average_rating')
+                    ->latest('id');
+            })(),
         };
 
         $products = $query->limit($limit)->get([
             'id', 'name', 'slug', 'brand', 'price', 'compare_at_price',
             'discount_starts_at', 'discount_ends_at',
-            'stock', 'average_rating', 'category_id', 'subcategory_id',
+            'stock', 'average_rating', 'category_id', 'subcategory_id', 'images',
         ]);
 
         return $products->map(fn (Product $p): array => [
@@ -169,6 +197,7 @@ class SearchProductsTool implements Tool
             'average_rating' => (float) $p->average_rating,
             'category' => $p->category?->name,
             'subcategory' => $p->subcategory?->name,
+            'image_url' => $this->primaryImageUrl($p),
             'specifications' => $p->specifications->take(6)->map(fn ($s): array => [
                 'name' => $s->name,
                 'value' => $s->value,
@@ -182,5 +211,31 @@ class SearchProductsTool implements Tool
                 'stock' => (int) $v->stock,
             ])->values()->all(),
         ])->all();
+    }
+
+    private function likeOperator(Builder $query): string
+    {
+        return $query->getConnection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
+    }
+
+    private function primaryImageUrl(Product $product): ?string
+    {
+        $firstRelationImage = $product->productImages->first()?->path;
+        if (is_string($firstRelationImage) && $firstRelationImage !== '') {
+            return $firstRelationImage;
+        }
+
+        $firstArrayImage = is_array($product->images) ? ($product->images[0] ?? null) : null;
+        if (is_string($firstArrayImage) && $firstArrayImage !== '') {
+            return $firstArrayImage;
+        }
+
+        if (is_array($firstArrayImage)) {
+            $candidate = $firstArrayImage['url'] ?? $firstArrayImage['path'] ?? null;
+
+            return is_string($candidate) && $candidate !== '' ? $candidate : null;
+        }
+
+        return null;
     }
 }

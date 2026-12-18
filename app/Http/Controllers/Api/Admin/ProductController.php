@@ -7,6 +7,7 @@ use App\Http\Resources\ProductResource;
 use App\Models\Product\Product;
 use App\Services\Admin\AuditEventService;
 use App\Services\Catalog\CatalogCache;
+use App\Services\Catalog\ProductSearchService;
 use App\Services\Sourcing\ProductPricingService;
 use App\Services\Sourcing\ProductPublicationGuard;
 use Illuminate\Http\JsonResponse;
@@ -26,6 +27,7 @@ class ProductController extends BaseController
         'creator.profile:id,user_id,first_name,middle_name,last_name',
         'productImages',
         'variants',
+        'latestSource:id,product_id,cost_breakdown',
     ];
 
     private const DETAIL_RELATIONS = [
@@ -40,6 +42,10 @@ class ProductController extends BaseController
         'sources.approvedPriceQuote',
     ];
 
+    public function __construct(
+        private readonly ProductSearchService $search,
+    ) {}
+
     public function index(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -53,26 +59,28 @@ class ProductController extends BaseController
             'is_featured' => ['sometimes', 'boolean'],
             'is_bestseller' => ['sometimes', 'boolean'],
             'trashed' => ['sometimes', 'in:without,with,only'],
-            'sort_by' => ['sometimes', 'in:id,name,price,stock,status,created_at,updated_at'],
+            'sort_by' => ['sometimes', 'in:relevance,id,name,price,stock,status,created_at,updated_at'],
             'sort_dir' => ['sometimes', 'in:asc,desc'],
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'between:1,100'],
         ]);
 
-        $sortBy = $data['sort_by'] ?? 'created_at';
+        $search = isset($data['q']) ? trim((string) $data['q']) : '';
+        $requestedSortBy = $data['sort_by'] ?? null;
+        $useRelevanceSort = $search !== '' && ($requestedSortBy === null || $requestedSortBy === 'relevance');
+        $sortBy = ($requestedSortBy === null || $requestedSortBy === 'relevance') ? 'created_at' : $requestedSortBy;
         $sortDir = $data['sort_dir'] ?? 'desc';
-        $search = isset($data['q']) ? '%'.strtolower((string) $data['q']).'%' : null;
         $products = Product::query()
             ->with(self::LIST_RELATIONS)
             ->withCount(['variants', 'sources'])
             ->when(($data['trashed'] ?? 'without') === 'with', fn ($query) => $query->withTrashed())
             ->when(($data['trashed'] ?? 'without') === 'only', fn ($query) => $query->onlyTrashed())
-            ->when($search, fn ($query) => $query->where(function ($query) use ($search) {
-                $query->whereRaw('LOWER(name) LIKE ?', [$search])
-                    ->orWhereRaw('LOWER(COALESCE(slug, \'\')) LIKE ?', [$search])
-                    ->orWhereRaw('LOWER(COALESCE(brand, \'\')) LIKE ?', [$search])
-                    ->orWhereRaw('LOWER(COALESCE(sku, \'\')) LIKE ?', [$search]);
-            }))
+            ->when($search !== '', fn ($query) => $this->search->applyProductSearch(
+                $query,
+                $search,
+                includeAdminFields: true,
+                applyRelevanceOrder: $useRelevanceSort,
+            ))
             ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when($data['category_id'] ?? null, fn ($query, $categoryId) => $query->where('category_id', $categoryId))
             ->when($data['subcategory_id'] ?? null, fn ($query, $subcategoryId) => $query->where('subcategory_id', $subcategoryId))
@@ -83,8 +91,12 @@ class ProductController extends BaseController
             ->when(($data['stock_status'] ?? null) === 'low_stock', fn ($query) => $query->where('stock', '>', 0)->whereColumn('stock', '<=', 'low_stock_threshold'))
             ->when(array_key_exists('is_featured', $data), fn ($query) => $query->where('is_featured', $data['is_featured']))
             ->when(array_key_exists('is_bestseller', $data), fn ($query) => $query->where('is_bestseller', $data['is_bestseller']))
-            ->orderBy($sortBy, $sortDir)
-            ->when($sortBy !== 'id', fn ($query) => $query->orderBy('id', $sortDir))
+            ->when(
+                $useRelevanceSort,
+                fn ($query) => $query->orderBy('created_at', 'desc')->orderBy('id', 'desc'),
+                fn ($query) => $query->orderBy($sortBy, $sortDir)
+                    ->when($sortBy !== 'id', fn ($q) => $q->orderBy('id', $sortDir)),
+            )
             ->paginate($data['per_page'] ?? 20)
             ->withQueryString();
 

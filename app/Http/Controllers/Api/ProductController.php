@@ -9,6 +9,7 @@ use App\Models\Product\Product;
 use App\Models\Product\ProductVariant;
 use App\Services\Analytics\AnalyticsTrackingService;
 use App\Services\Catalog\CatalogCache;
+use App\Services\Catalog\ProductSearchService;
 use App\Services\Sourcing\ProductPricingService;
 use App\Services\Sourcing\ProductPublicationGuard;
 use Illuminate\Database\Eloquent\Builder;
@@ -26,6 +27,7 @@ class ProductController extends BaseController
         private readonly CatalogCache $catalogCache,
         private readonly ProductPublicationGuard $publicationGuard,
         private readonly ProductPricingService $pricing,
+        private readonly ProductSearchService $search,
     ) {}
 
     #[OA\Get(
@@ -67,7 +69,7 @@ class ProductController extends BaseController
             'on_sale' => ['nullable', 'boolean'],
             'featured' => ['nullable', 'boolean'],
             'bestseller' => ['nullable', 'boolean'],
-            'sort' => ['nullable', 'in:featured,newest,popular,rating,price,name,price-low,price-high,name-az'],
+            'sort' => ['nullable', 'in:relevance,featured,newest,popular,rating,price,name,price-low,price-high,name-az'],
             'sort_by' => ['nullable', 'in:id,price,name,created_at,average_rating,review_count'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
             'per_page' => ['nullable', 'integer', 'between:1,100'],
@@ -75,13 +77,17 @@ class ProductController extends BaseController
         ]);
 
         [$sortBy, $sortDir] = $this->resolveSort($request);
-        $search = $request->input('q', $request->input('search'));
+        $search = trim((string) $request->input('q', $request->input('search', '')));
+        $useRelevanceSort = $search !== ''
+            && ! $request->filled('sort_by')
+            && in_array((string) $request->input('sort', 'relevance'), ['relevance', 'featured', ''], true);
+        $cacheTtl = $search !== '' ? (int) config('catalog.search_cache_ttl', 120) : null;
         $minPrice = $request->input('min_price', $request->input('price_min'));
         $maxPrice = $request->input('max_price', $request->input('price_max'));
         $brands = $request->input('brand', []);
         $brands = is_array($brands) ? $brands : array_filter(array_map('trim', explode(',', $brands)));
 
-        $data = $this->catalogCache->rememberProducts('index', $request->query(), function () use ($request, $sortBy, $sortDir, $search, $minPrice, $maxPrice, $brands): array {
+        $data = $this->catalogCache->rememberProducts('index', $request->query(), function () use ($request, $sortBy, $sortDir, $search, $useRelevanceSort, $minPrice, $maxPrice, $brands): array {
             $summary = $request->boolean('summary');
             $products = ($summary
                 ? Product::with('category', 'subcategory', 'productImages')->withCount('variants')
@@ -91,15 +97,12 @@ class ProductController extends BaseController
                 ->when($request->filled('subcategory_slug'), fn ($q) => $q->whereHas('subcategory', fn ($subquery) => $subquery->where('slug', $request->input('subcategory_slug'))))
                 ->when($request->filled('category_id'), fn ($q) => $q->where('category_id', $request->integer('category_id')))
                 ->when($request->filled('category_slug'), fn ($q) => $q->whereHas('category', fn ($categoryQuery) => $categoryQuery->where('slug', $request->input('category_slug'))))
-                ->when($search, function ($query) use ($search) {
-                    $needle = '%'.Str::lower((string) $search).'%';
-                    $query->where(function ($searchQuery) use ($needle) {
-                        $searchQuery->whereRaw('LOWER(name) LIKE ?', [$needle])
-                            ->orWhereRaw('LOWER(COALESCE(brand, \'\')) LIKE ?', [$needle])
-                            ->orWhereRaw('LOWER(COALESCE(description, \'\')) LIKE ?', [$needle])
-                            ->orWhereRaw('LOWER(COALESCE(sku, \'\')) LIKE ?', [$needle]);
-                    });
-                })
+                ->when($search !== '', fn ($query) => $this->search->applyProductSearch(
+                    $query,
+                    $search,
+                    includeAdminFields: false,
+                    applyRelevanceOrder: $useRelevanceSort,
+                ))
                 ->when($brands, fn ($q) => $q->whereIn('brand', $brands))
                 ->when($minPrice !== null, fn ($q) => $q->where('price', '>=', $minPrice))
                 ->when($maxPrice !== null, fn ($q) => $q->where('price', '<=', $maxPrice))
@@ -109,6 +112,7 @@ class ProductController extends BaseController
                 ->when($request->boolean('featured'), fn ($q) => $q->where('is_featured', true))
                 ->when($request->boolean('bestseller'), fn ($q) => $q->where('is_bestseller', true))
                 ->orderBy($sortBy, $sortDir)
+                ->when($search !== '', fn ($q) => $q->orderBy('id', 'desc'))
                 ->paginate($request->integer('per_page', 20))
                 ->withQueryString();
 
@@ -123,7 +127,7 @@ class ProductController extends BaseController
                     'to' => $products->lastItem(),
                 ],
             ];
-        });
+        }, $cacheTtl);
 
         return $this->success($data);
     }
@@ -550,7 +554,7 @@ class ProductController extends BaseController
         });
 
         return $this->success(
-            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications')),
+            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'latestSource:id,product_id,cost_breakdown')),
             'Product discount applied.'
         );
     }
@@ -579,7 +583,7 @@ class ProductController extends BaseController
         });
 
         return $this->success(
-            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications')),
+            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'latestSource:id,product_id,cost_breakdown')),
             'Product discount removed.'
         );
     }
@@ -617,22 +621,24 @@ class ProductController extends BaseController
             ]);
         }
 
-        $needle = '%'.Str::lower($query).'%';
-
-        $categories = Category::query()
-            ->whereRaw('LOWER(name) LIKE ?', [$needle])
+        $categories = $this->search->applyCategorySearch(Category::query(), $query)
             ->limit(4)
             ->get(['id', 'name', 'slug']);
 
-        $products = Product::query()
-            ->where('status', 'active')
-            ->where(function ($q) use ($needle): void {
-                $q->whereRaw('LOWER(name) LIKE ?', [$needle])
-                    ->orWhereRaw('LOWER(COALESCE(brand, \'\')) LIKE ?', [$needle]);
-            })
+        $matchedProducts = $this->search->applyProductSearch(
+            Product::query()
+                ->with(['category:id,name,slug', 'productImages'])
+                ->where('status', 'active'),
+            $query,
+            includeAdminFields: false,
+            applyRelevanceOrder: true,
+        )
+            ->orderBy('is_featured', 'desc')
+            ->orderBy('id', 'desc')
             ->limit(6)
             ->get([
                 'id',
+                'category_id',
                 'name',
                 'slug',
                 'price',
@@ -641,8 +647,17 @@ class ProductController extends BaseController
                 'discount_ends_at',
                 'brand',
                 'average_rating',
-            ])
-            ->map(fn (Product $p): array => [
+                'images',
+            ]);
+
+        $products = $matchedProducts->map(function (Product $p): array {
+            $firstRelationImage = $p->productImages->first()?->path;
+            $firstArrayImage = is_array($p->images) ? ($p->images[0] ?? null) : null;
+            $fallbackImage = is_string($firstArrayImage)
+                ? $firstArrayImage
+                : ($firstArrayImage['url'] ?? $firstArrayImage['path'] ?? null);
+
+            return [
                 'id' => $p->id,
                 'name' => $p->name,
                 'slug' => $p->slug,
@@ -652,12 +667,13 @@ class ProductController extends BaseController
                 'discount_percentage' => $p->discountPercentage(),
                 'brand' => $p->brand,
                 'average_rating' => $p->average_rating,
-            ]);
+                'image' => $firstRelationImage ?: $fallbackImage,
+                'category' => $p->category?->slug,
+                'category_name' => $p->category?->name,
+            ];
+        });
 
-        $terms = Product::query()
-            ->where('status', 'active')
-            ->whereRaw('LOWER(name) LIKE ?', [$needle])
-            ->pluck('name')
+        $terms = $matchedProducts->pluck('name')
             ->map(fn ($n) => Str::limit($n, 40))
             ->unique()
             ->take(5)

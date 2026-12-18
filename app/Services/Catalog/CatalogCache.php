@@ -13,9 +13,9 @@ class CatalogCache
 
     private const CATEGORIES_VERSION_KEY = 'catalog:categories:version';
 
-    public function rememberProducts(string $section, array $parameters, Closure $resolver): array
+    public function rememberProducts(string $section, array $parameters, Closure $resolver, ?int $ttl = null): array
     {
-        return $this->remember('products', $section, $parameters, $resolver);
+        return $this->remember('products', $section, $parameters, $resolver, $ttl);
     }
 
     public function rememberCategories(string $section, array $parameters, Closure $resolver): array
@@ -45,7 +45,7 @@ class CatalogCache
         return $this->version(self::CATEGORIES_VERSION_KEY);
     }
 
-    private function remember(string $domain, string $section, array $parameters, Closure $resolver): array
+    private function remember(string $domain, string $section, array $parameters, Closure $resolver, ?int $ttl = null): array
     {
         $key = implode(':', [
             'catalog',
@@ -56,13 +56,13 @@ class CatalogCache
             hash('xxh128', json_encode($this->normalize($parameters), JSON_THROW_ON_ERROR)),
         ]);
 
-        $ttl = $domain === 'categories'
+        $resolvedTtl = $ttl ?? ($domain === 'categories'
             ? (int) config('catalog.categories_cache_ttl', 3600)
-            : (int) config('catalog.cache_ttl', 3600);
+            : (int) config('catalog.cache_ttl', 3600));
 
         return Cache::remember(
             $key,
-            $ttl,
+            $resolvedTtl,
             fn (): array => json_decode(
                 json_encode($resolver(), JSON_THROW_ON_ERROR),
                 true,

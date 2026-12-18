@@ -554,7 +554,7 @@ class ProductController extends BaseController
         });
 
         return $this->success(
-            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'latestSource:id,product_id,cost_breakdown')),
+            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown')),
             'Product discount applied.'
         );
     }
@@ -583,7 +583,7 @@ class ProductController extends BaseController
         });
 
         return $this->success(
-            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'latestSource:id,product_id,cost_breakdown')),
+            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown')),
             'Product discount removed.'
         );
     }

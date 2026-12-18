@@ -27,7 +27,7 @@ class ProductController extends BaseController
         'creator.profile:id,user_id,first_name,middle_name,last_name',
         'productImages',
         'variants',
-        'latestSource:id,product_id,cost_breakdown',
+        'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown',
     ];
 
     private const DETAIL_RELATIONS = [

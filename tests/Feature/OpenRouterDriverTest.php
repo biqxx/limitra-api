@@ -4,6 +4,16 @@ namespace Tests\Feature;
 
 use App\AI\Contracts\AgentDriver;
 use App\AI\Drivers\OpenRouterDriver;
+use App\AI\Tools\AddToCartTool;
+use App\AI\Tools\CheckOrderStatusTool;
+use App\AI\Tools\GeneratePaymentLinkTool;
+use App\AI\Tools\GetAlternativeProductsTool;
+use App\AI\Tools\GetProductDetailsTool;
+use App\AI\Tools\GetProductRecommendationsTool;
+use App\AI\Tools\GetRecentOrdersTool;
+use App\AI\Tools\RemoveFromCartTool;
+use App\AI\Tools\SearchProductsTool;
+use App\AI\Tools\ViewCartTool;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -164,6 +174,94 @@ class OpenRouterDriverTest extends TestCase
                 && data_get($messages, '2.tool_calls.0.function.arguments') === '{"product_id":12}'
                 && data_get($messages, '3.role') === 'tool'
                 && data_get($messages, '3.tool_call_id') === 'call-product';
+        });
+    }
+
+    public function test_empty_tool_properties_are_serialized_as_json_objects(): void
+    {
+        Http::fake([
+            'https://openrouter.test/api/v1/chat/completions' => Http::response([
+                'choices' => [[
+                    'finish_reason' => 'stop',
+                    'message' => ['role' => 'assistant', 'content' => 'Your cart is empty.'],
+                ]],
+            ]),
+        ]);
+
+        app(OpenRouterDriver::class)->complete(
+            messages: [['role' => 'user', 'content' => 'Show my cart.']],
+            toolDefinitions: [
+                (new ViewCartTool)->getDefinition(),
+                [
+                    'name' => 'ping',
+                    'description' => 'Health check.',
+                ],
+            ],
+        );
+
+        Http::assertSent(function (Request $request): bool {
+            $payload = json_decode($request->body(), false, 512, JSON_THROW_ON_ERROR);
+            $viewCartTool = $payload->tools[0] ?? null;
+            $pingTool = $payload->tools[1] ?? null;
+
+            return $viewCartTool !== null
+                && $pingTool !== null
+                && is_object($viewCartTool->function->parameters->properties)
+                && get_object_vars($viewCartTool->function->parameters->properties) === []
+                && is_array($viewCartTool->function->parameters->required)
+                && $viewCartTool->function->parameters->required === []
+                && is_object($pingTool->function->parameters->properties)
+                && get_object_vars($pingTool->function->parameters->properties) === [];
+        });
+    }
+
+    public function test_all_registered_tools_serialize_object_properties_for_openrouter(): void
+    {
+        Http::fake([
+            'https://openrouter.test/api/v1/chat/completions' => Http::response([
+                'choices' => [[
+                    'finish_reason' => 'stop',
+                    'message' => ['role' => 'assistant', 'content' => 'Hi!'],
+                ]],
+            ]),
+        ]);
+
+        $tools = [
+            new GetProductRecommendationsTool,
+            new GetProductDetailsTool,
+            new GetAlternativeProductsTool,
+            new CheckOrderStatusTool,
+            new GetRecentOrdersTool,
+            app(AddToCartTool::class),
+            new ViewCartTool,
+            new RemoveFromCartTool,
+            new GeneratePaymentLinkTool,
+            new SearchProductsTool,
+        ];
+
+        app(OpenRouterDriver::class)->complete(
+            messages: [['role' => 'user', 'content' => 'Hi']],
+            toolDefinitions: array_map(fn ($tool): array => $tool->getDefinition(), $tools),
+        );
+
+        Http::assertSent(function (Request $request): bool {
+            $payload = json_decode($request->body(), false, 512, JSON_THROW_ON_ERROR);
+
+            if (! isset($payload->tools) || ! is_array($payload->tools) || count($payload->tools) !== 10) {
+                return false;
+            }
+
+            foreach ($payload->tools as $tool) {
+                if (($tool->function->parameters->type ?? null) !== 'object') {
+                    return false;
+                }
+
+                if (! is_object($tool->function->parameters->properties ?? null)) {
+                    return false;
+                }
+            }
+
+            return true;
         });
     }
 }

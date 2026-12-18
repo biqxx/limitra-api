@@ -4,6 +4,7 @@ namespace App\AI\Drivers;
 
 use App\AI\Contracts\AgentDriver;
 use App\AI\Data\AgentResponse;
+use App\AI\ToolSchemaNormalizer;
 use App\Services\Settings\BusinessSettingsService;
 use Exception;
 use Illuminate\Http\Client\ConnectionException;
@@ -43,10 +44,7 @@ class OpenRouterDriver implements AgentDriver
                     'function' => [
                         'name' => $definition['name'],
                         'description' => $definition['description'] ?? '',
-                        'parameters' => $definition['input_schema'] ?? [
-                            'type' => 'object',
-                            'properties' => [],
-                        ],
+                        'parameters' => ToolSchemaNormalizer::normalize($definition['input_schema'] ?? null),
                     ],
                 ],
                 $toolDefinitions,

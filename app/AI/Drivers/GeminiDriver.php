@@ -4,6 +4,7 @@ namespace App\AI\Drivers;
 
 use App\AI\Contracts\AgentDriver;
 use App\AI\Data\AgentResponse;
+use App\AI\ToolSchemaNormalizer;
 use Illuminate\Support\Facades\Http;
 
 class GeminiDriver implements AgentDriver
@@ -25,7 +26,16 @@ class GeminiDriver implements AgentDriver
         ];
 
         if (! empty($toolDefinitions)) {
-            $payload['tools'] = [['function_declarations' => $toolDefinitions]];
+            $payload['tools'] = [[
+                'function_declarations' => array_map(
+                    fn (array $definition): array => [
+                        'name' => $definition['name'],
+                        'description' => $definition['description'] ?? '',
+                        'parameters' => ToolSchemaNormalizer::normalize($definition['input_schema'] ?? null),
+                    ],
+                    $toolDefinitions,
+                ),
+            ]];
         }
 
         $model = config('ai.gemini.model');

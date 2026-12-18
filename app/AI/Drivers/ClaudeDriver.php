@@ -4,6 +4,7 @@ namespace App\AI\Drivers;
 
 use App\AI\Contracts\AgentDriver;
 use App\AI\Data\AgentResponse;
+use App\AI\ToolSchemaNormalizer;
 use Illuminate\Support\Facades\Http;
 
 class ClaudeDriver implements AgentDriver
@@ -22,7 +23,13 @@ class ClaudeDriver implements AgentDriver
         ];
 
         if (! empty($toolDefinitions)) {
-            $payload['tools'] = $toolDefinitions;
+            $payload['tools'] = array_map(
+                fn (array $definition): array => [
+                    ...$definition,
+                    'input_schema' => ToolSchemaNormalizer::normalize($definition['input_schema'] ?? null),
+                ],
+                $toolDefinitions,
+            );
         }
 
         $response = Http::withHeaders([

@@ -51,6 +51,20 @@ class SupplierProductImportService
         if (isset($attributes['discount_percentage'])) {
             $supplierProduct['extension_discount_percentage'] = (float) $attributes['discount_percentage'];
         }
+        $maxAutoPublishUsd = (float) config('catalog.max_auto_publish_supplier_usd', 1500);
+        $exceedsAutoPublishThreshold = $maxAutoPublishUsd > 0
+            && strtoupper((string) ($supplierProduct['currency'] ?? '')) === 'USD'
+            && is_numeric($supplierProduct['price'] ?? null)
+            && (float) $supplierProduct['price'] > $maxAutoPublishUsd;
+        if ($exceedsAutoPublishThreshold) {
+            $warnings = is_array($supplierProduct['warnings'] ?? null) ? $supplierProduct['warnings'] : [];
+            $warnings[] = sprintf(
+                'Supplier price ($%s USD) exceeds the $%s USD auto-publish safety threshold. Held as draft for manual price/currency verification.',
+                number_format((float) $supplierProduct['price'], 2),
+                number_format($maxAutoPublishUsd, 2),
+            );
+            $supplierProduct['warnings'] = array_values(array_unique($warnings));
+        }
         $preparedQuote = $this->pricing->prepareQuote($supplierProduct, [
             'name' => $name,
             'description' => $description,
@@ -58,7 +72,7 @@ class SupplierProductImportService
             'subcategory_id' => $attributes['subcategory_id'] ?? null,
         ]);
 
-        return DB::transaction(function () use ($attributes, $admin, $supplier, $externalProductId, $supplierProduct, $preparedQuote, $name, $description, $upsertExisting) {
+        return DB::transaction(function () use ($attributes, $admin, $supplier, $externalProductId, $supplierProduct, $preparedQuote, $name, $description, $upsertExisting, $exceedsAutoPublishThreshold) {
             $existingSource = ProductSource::query()
                 ->with('product')
                 ->where('supplier', $supplier)
@@ -181,7 +195,8 @@ class SupplierProductImportService
 
             $quote = $this->pricing->storeQuote($source, $preparedQuote, $admin);
 
-            if ($publishNow && (float) ($quote->proposed_price_ngn ?? 0) > 0) {
+            $canAutoPublish = $publishNow && ! $exceedsAutoPublishThreshold && (float) ($quote->proposed_price_ngn ?? 0) > 0;
+            if ($canAutoPublish) {
                 $this->pricing->approve($source, $admin, $quote->id);
                 $product->update([
                     'status' => 'active',

@@ -731,4 +731,38 @@ class ProductPricingApiTest extends TestCase
             ->assertJsonMissingPath('data.items.0.cost_price_ngn')
             ->assertJsonMissingPath('data.items.0.profit_ngn');
     }
+
+    public function test_extension_import_holds_extreme_usd_supplier_price_as_draft_for_manual_review(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $category = Category::factory()->create();
+
+        Http::fake([
+            'https://rates.test/v6/latest/USD' => Http::response([
+                'result' => 'success',
+                'rates' => ['NGN' => 1500],
+            ]),
+        ]);
+
+        config(['catalog.max_auto_publish_supplier_usd' => 1500]);
+
+        $response = $this->actingAs($admin, 'api')
+            ->postJson('/api/v1/admin/sourcing/extension-import', [
+                'source' => 'amazon',
+                'external_product_id' => 'B0TEST2100',
+                'category_id' => $category->id,
+                'name' => 'Test Mist Outlier Product',
+                'brand' => 'TestBrand',
+                'price' => 2100,
+                'currency' => 'USD',
+                'weight_lb' => 0.3,
+                'publish' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.product.status', 'draft')
+            ->assertJsonPath('data.pricing_status', 'pending_approval');
+
+        $this->assertNotEmpty($response->json('data.supplier_warnings'));
+        $this->assertStringContainsString('draft for manual price review', (string) $response->json('message'));
+    }
 }

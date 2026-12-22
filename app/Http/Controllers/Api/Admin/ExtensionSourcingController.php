@@ -163,12 +163,27 @@ class ExtensionSourcingController extends BaseController
 
         $seoMeta = $enhancer->buildSeoMeta($enhanced, $data['source']);
 
+        $thresholdWarning = null;
+        $maxAutoPublishUsd = (float) config('catalog.max_auto_publish_supplier_usd', 1500);
+        if (
+            $maxAutoPublishUsd > 0
+            && strtoupper((string) ($supplierProduct['currency'] ?? '')) === 'USD'
+            && is_numeric($supplierProduct['price'] ?? null)
+            && (float) $supplierProduct['price'] > $maxAutoPublishUsd
+        ) {
+            $thresholdWarning = sprintf(
+                'Supplier price ($%s USD) exceeds the $%s USD auto-publish safety threshold. Verify currency/price before publishing.',
+                number_format((float) $supplierProduct['price'], 2),
+                number_format($maxAutoPublishUsd, 2),
+            );
+        }
+
         return $this->success([
             'enhanced' => $enhanced,
             'seo_meta' => $seoMeta,
             'quote' => $quote,
             'variants' => $variantsWithNgn,
-            'warnings' => array_values(array_filter([$aiWarning, $pricingWarning])),
+            'warnings' => array_values(array_filter([$aiWarning, $pricingWarning, $thresholdWarning])),
         ], 'Extension product reviewed.');
     }
 
@@ -244,9 +259,11 @@ class ExtensionSourcingController extends BaseController
             return $this->error($exception->getMessage(), 422);
         }
 
-        $message = ! empty($validated['publish'])
-            ? 'Product reviewed and published officially to Limitra.'
-            : 'Product imported as draft.';
+        $message = match (true) {
+            ! empty($validated['publish']) && $source->product?->status !== 'active' => 'Product imported as draft for manual price review because the supplier price exceeded the auto-publish safety threshold.',
+            ! empty($validated['publish']) => 'Product reviewed and published officially to Limitra.',
+            default => 'Product imported as draft.',
+        };
 
         return $this->success(
             (new ProductSourceResource($source))->resolve($request),

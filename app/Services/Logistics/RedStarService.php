@@ -18,7 +18,12 @@ class RedStarService
         return Cache::remember(
             'redstar:cities',
             $this->locationCacheTtl(),
-            fn (): array => $this->get('/api/Operations/Cities'),
+            fn (): array => array_values(array_filter(
+                $this->get('/api/Operations/Cities'),
+                fn ($item): bool => is_array($item)
+                    && trim((string) ($item['abbr'] ?? '')) !== ''
+                    && trim((string) ($item['name'] ?? '')) !== ''
+            )),
         );
     }
 
@@ -32,7 +37,12 @@ class RedStarService
         return Cache::remember(
             "redstar:towns:{$code}",
             $this->locationCacheTtl(),
-            fn (): array => $this->get('/api/Operations/DeliveryTowns/'.rawurlencode($code)),
+            fn (): array => array_values(array_filter(
+                $this->get('/api/Operations/DeliveryTowns/'.rawurlencode($code)),
+                fn ($item): bool => is_array($item)
+                    && (int) ($item['id'] ?? 0) > 0
+                    && trim((string) ($item['name'] ?? '')) !== ''
+            )),
         );
     }
 
@@ -46,7 +56,11 @@ class RedStarService
         return Cache::remember(
             "redstar:dropoffs:{$code}",
             $this->locationCacheTtl(),
-            fn (): array => $this->get('/api/Operations/DropOffLocations/'.rawurlencode($code)),
+            fn (): array => array_values(array_filter(
+                $this->get('/api/Operations/DropOffLocations/'.rawurlencode($code)),
+                fn ($item): bool => is_array($item)
+                    && trim((string) ($item['name'] ?? '')) !== ''
+            )),
         );
     }
 
@@ -173,7 +187,7 @@ class RedStarService
         );
     }
 
-    private function resolveCityName(string $cityCodeOrName): string
+    public function resolveCityName(string $cityCodeOrName): string
     {
         $needle = strtoupper(trim($cityCodeOrName));
         if ($needle === 'LOS') {
@@ -293,9 +307,12 @@ class RedStarService
             throw new RuntimeException('Red Star Logistics is disabled.');
         }
 
-        $baseUrl = trim((string) config('services.redstar.base_url', ''));
+        $baseUrl = rtrim(trim((string) config('services.redstar.base_url', '')), '/');
         if ($baseUrl === '') {
             throw new RuntimeException('Red Star Logistics is not configured.');
+        }
+        if (stripos($baseUrl, 'http://redspeedopenapi.redstarplc.com') === 0) {
+            $baseUrl = 'https://'.substr($baseUrl, 7);
         }
 
         $headers = [];

@@ -38,6 +38,8 @@ class RedStarLogisticsTest extends TestCase
     {
         Http::fake([
             'http://redstar.test/api/Operations/Cities' => Http::response([
+                ['id' => 64, 'abbr' => null, 'name' => null],
+                ['id' => 69, 'abbr' => '', 'name' => ''],
                 ['id' => 1, 'abbr' => 'LOS', 'name' => 'Lagos'],
                 ['id' => 2, 'abbr' => 'ABV', 'name' => 'Abuja'],
             ]),
@@ -51,6 +53,7 @@ class RedStarLogisticsTest extends TestCase
 
         $this->getJson('/api/v1/logistics/redstar/cities')
             ->assertOk()
+            ->assertJsonCount(2, 'data')
             ->assertJsonPath('data.0.abbr', 'LOS');
 
         // Second call hits cache without another HTTP request.
@@ -138,12 +141,28 @@ class RedStarLogisticsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.0.fee', '4500.00');
 
+        // Updating an address to Red Star clears gig_station_id without calling GIG.
+        \App\Models\Address\Address::whereKey($addressId)->update(['gig_station_id' => 14, 'gig_service_centre_id' => 37]);
+        $this->actingAs($user, 'api')
+            ->putJson("/api/v1/addresses/{$addressId}", [
+                'gig_station_id' => null,
+                'redstar_city_code' => 'LOS',
+                'redstar_town_id' => 10,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.gig_station_id', null)
+            ->assertJsonPath('data.redstar_city_code', 'LOS')
+            ->assertJsonPath('data.redstar_town_id', 10);
+
         Http::assertSentCount(3);
     }
 
     public function test_admin_can_dispatch_order_to_redstar_and_fetch_waybill(): void
     {
         Http::fake([
+            'http://redstar.test/api/Operations/Cities' => Http::response([
+                ['id' => 1, 'abbr' => 'LOS', 'name' => 'Lagos'],
+            ]),
             'http://redstar.test/api/Operations/PickupRequest' => Http::response([
                 'waybillNumber' => 'RSW-998877',
             ]),
@@ -190,6 +209,10 @@ class RedStarLogisticsTest extends TestCase
             ->assertJsonPath('data.status', 'shipped')
             ->assertJsonPath('data.tracking.courier', 'redstar')
             ->assertJsonPath('data.tracking.tracking_number', 'RSW-998877');
+
+        Http::assertSent(fn ($request) => $request->url() === 'http://redstar.test/api/Operations/PickupRequest'
+            && $request['senderCity'] === 'Lagos'
+            && $request['recipientCity'] === 'Lagos');
 
         $this->actingAs($admin, 'api')
             ->getJson("/api/v1/admin/orders/{$order->id}/waybill")

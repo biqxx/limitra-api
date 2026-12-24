@@ -191,9 +191,9 @@ class AddressController extends BaseController
             'phone' => ['sometimes', 'required', 'string', 'max:20'],
             'line1' => ['sometimes', 'required', 'string', 'max:255'],
             'line2' => ['nullable', 'string', 'max:255'],
-            'city' => ['sometimes', 'required', 'string', 'max:100'],
+            'city' => ['sometimes', 'required_if:type,billing', 'nullable', 'string', 'max:100'],
             'landmark' => ['nullable', 'string', 'max:255'],
-            'state' => ['sometimes', 'required', 'string', 'max:100'],
+            'state' => ['sometimes', 'required_if:type,billing', 'nullable', 'string', 'max:100'],
             'country' => ['nullable', 'string', 'size:2'],
             'postal_code' => ['nullable', 'string', 'max:20'],
             'gig_station_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
@@ -319,8 +319,14 @@ class AddressController extends BaseController
 
     private function mapLegacyAddress(array $data): array
     {
-        if (! $this->redStar->isEnabled() || empty($data['redstar_city_code']) || empty($data['redstar_town_id'])) {
+        if (! $this->redStar->isEnabled()) {
             throw ValidationException::withMessages(['gig_station_id' => ['Select a GIG Logistics station.']]);
+        }
+        if (empty($data['redstar_city_code'])) {
+            throw ValidationException::withMessages(['redstar_city_code' => ['Select a Red Star delivery city.']]);
+        }
+        if (empty($data['redstar_town_id'])) {
+            throw ValidationException::withMessages(['redstar_town_id' => ['Select a Red Star delivery town.']]);
         }
         $location = $this->redStar->resolveLocation($data['redstar_city_code'], (int) $data['redstar_town_id']);
         if (! $location) {
@@ -328,8 +334,13 @@ class AddressController extends BaseController
         }
 
         return array_replace($data, [
-            'redstar_city_code' => $location['city_code'], 'redstar_town_id' => $location['town_id'],
-            'state' => $location['city_name'], 'city' => $location['town_name'], 'country' => 'NG',
+            'gig_station_id' => null,
+            'gig_service_centre_id' => null,
+            'redstar_city_code' => $location['city_code'],
+            'redstar_town_id' => $location['town_id'],
+            'state' => $location['city_name'],
+            'city' => $location['town_name'],
+            'country' => 'NG',
         ]);
     }
 

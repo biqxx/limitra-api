@@ -56,12 +56,12 @@ class RedStarShipmentService
         $totalPieces = max(1, (int) $order->items->sum('quantity'));
 
         $payload = [
-            'senderCity' => (string) config('services.redstar.sender_city', 'LOS'),
-            'senderTownID' => (int) config('services.redstar.sender_town_id', 1),
+            'senderCity' => $this->redStar->resolveCityName((string) config('services.redstar.sender_city', 'MLD')),
+            'senderTownID' => (int) config('services.redstar.sender_town_id', 3164),
             'senderName' => (string) config('services.redstar.sender_name', 'Limitra'),
             'senderAddress' => (string) config('services.redstar.sender_address', ''),
             'senderPhone' => (string) config('services.redstar.sender_phone', ''),
-            'recipientCity' => (string) $recipientCity,
+            'recipientCity' => $this->redStar->resolveCityName((string) $recipientCity),
             'recipientTownID' => (int) $recipientTownId,
             'recipientName' => (string) ($address['recipient_name'] ?? 'Customer'),
             'recipientPhoneNo' => (string) ($address['phone'] ?? ''),
@@ -100,7 +100,7 @@ class RedStarShipmentService
             'courier' => 'redstar',
             'tracking_number' => $waybill,
             'estimated_delivery_at' => $options['estimated_delivery_at'] ?? null,
-            'location' => $options['location'] ?? (string) config('services.redstar.sender_city', 'LOS'),
+            'location' => $options['location'] ?? (string) config('services.redstar.sender_city', 'MLD'),
             'note' => $options['note'] ?? 'Dispatched to Red Star Logistics.',
         ], $actorId);
 

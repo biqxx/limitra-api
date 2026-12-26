@@ -3,16 +3,21 @@
 namespace Tests\Feature;
 
 use App\Exceptions\GigLogisticsException;
+use App\Jobs\EnsureOrderGigBookingJob;
 use App\Models\Order\Order;
+use App\Models\Payment\Payment;
 use App\Models\Product\Product;
 use App\Models\User;
+use App\Notifications\GigBookingRetryRequiredNotification;
 use App\Services\Commerce\DeliveryService;
 use App\Services\Logistics\GigLogisticsService;
 use App\Services\Logistics\GigShipmentService;
 use App\Services\Logistics\RedStarService;
+use App\Services\Payment\PaymentSettlementService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
@@ -74,9 +79,11 @@ class GigLogisticsTest extends TestCase
 
     public function test_shipping_can_be_cancelled_and_rebooked_and_carrier_tracking_updates_order(): void
     {
+        config(['services.gig.booking_enabled' => true]);
         $admin = User::factory()->admin()->create();
         $order = $this->paidOrder();
         $gig = $this->mock(GigLogisticsService::class);
+        $gig->shouldReceive('isBookingEnabled')->andReturn(true);
         $gig->shouldReceive('resolveLocation')->twice()->andReturn(['latitude' => 6.52, 'longitude' => 3.36]);
         $gig->shouldReceive('login')->twice()->andReturn('test-token');
         $gig->shouldReceive('createPreshipment')->twice()->andReturn(
@@ -103,9 +110,11 @@ class GigLogisticsTest extends TestCase
 
     public function test_uncertain_booking_prevents_duplicate_carrier_requests(): void
     {
+        config(['services.gig.booking_enabled' => true]);
         $admin = User::factory()->admin()->create();
         $order = $this->paidOrder();
         $gig = $this->mock(GigLogisticsService::class);
+        $gig->shouldReceive('isBookingEnabled')->andReturn(true);
         $gig->shouldReceive('resolveLocation')->once()->andReturn(['latitude' => 6.52, 'longitude' => 3.36]);
         $gig->shouldReceive('login')->once()->andReturn('test-token');
         $gig->shouldReceive('createPreshipment')->once()->andThrow(new GigLogisticsException('Carrier timeout.'));
@@ -120,6 +129,70 @@ class GigLogisticsTest extends TestCase
 
         $this->expectException(ValidationException::class);
         $service->dispatch($order->fresh(), [], $admin->id);
+    }
+
+    public function test_payment_confirms_order_without_gig_booking_when_paused_and_notifies_admins(): void
+    {
+        config(['services.gig.booking_enabled' => false]);
+        Notification::fake();
+        Http::preventStrayRequests();
+
+        $admin = User::factory()->admin()->create();
+        $customer = User::factory()->create();
+        $order = Order::create([
+            'user_id' => $customer->id, 'number' => 'LMT-GIG-PAUSED', 'currency' => 'NGN',
+            'subtotal' => 25000, 'shipping_total' => 2500, 'grand_total' => 27500, 'total_amount' => 27500,
+            'status' => 'pending_payment', 'payment_status' => 'unpaid', 'fulfilment_status' => 'unfulfilled',
+            'payment_method' => 'bank_transfer', 'contact_email' => $customer->email, 'delivery_method' => 'gig',
+            'shipping_address' => [
+                'recipient_name' => 'Test Customer', 'phone' => '08012345678', 'line1' => '12 Allen Ave',
+                'city' => 'Port Harcourt', 'state' => 'RIVERS', 'country' => 'NG',
+                'gig_station_id' => 30, 'gig_service_centre_id' => 407,
+            ],
+        ]);
+        $payment = Payment::create([
+            'order_id' => $order->id, 'user_id' => $customer->id, 'provider' => 'paystack',
+            'method' => 'bank_transfer', 'reference' => 'LMT-PAY-PAUSED-1', 'status' => 'pending',
+            'currency' => 'NGN', 'amount' => 27500, 'amount_minor' => 2750000, 'customer_email' => $customer->email,
+        ]);
+
+        app(PaymentSettlementService::class)->apply($payment, [
+            'id' => 12345,
+            'status' => 'success',
+            'reference' => 'LMT-PAY-PAUSED-1',
+            'amount' => 2750000,
+            'currency' => 'NGN',
+            'channel' => 'bank_transfer',
+            'customer' => ['email' => $customer->email],
+        ]);
+
+        (new EnsureOrderGigBookingJob($order->id))->handle(app(GigShipmentService::class));
+
+        $fresh = $order->fresh('shipment');
+        $this->assertSame('confirmed', $fresh->status);
+        $this->assertSame('paid', $fresh->payment_status);
+        $this->assertSame('pending_retry', data_get($fresh->shipment?->metadata, 'booking_status'));
+        Notification::assertSentTo($admin, GigBookingRetryRequiredNotification::class);
+    }
+
+    public function test_gig_booking_failure_keeps_order_confirmed_and_notifies_admins(): void
+    {
+        config(['services.gig.booking_enabled' => true]);
+        Notification::fake();
+
+        $admin = User::factory()->admin()->create();
+        $order = $this->paidOrder();
+        $gig = $this->mock(GigLogisticsService::class);
+        $gig->shouldReceive('isBookingEnabled')->andReturn(true);
+        $gig->shouldReceive('resolveLocation')->once()->andThrow(new GigLogisticsException('Account not registered (400)', 400));
+
+        (new EnsureOrderGigBookingJob($order->id))->handle(app(GigShipmentService::class));
+
+        $fresh = $order->fresh('shipment');
+        $this->assertSame('confirmed', $fresh->status);
+        $this->assertSame('paid', $fresh->payment_status);
+        $this->assertSame('retry_required', data_get($fresh->shipment?->metadata, 'booking_status'));
+        Notification::assertSentTo($admin, GigBookingRetryRequiredNotification::class);
     }
 
     private function paidOrder(): Order

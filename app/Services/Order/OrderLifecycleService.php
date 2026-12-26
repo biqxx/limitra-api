@@ -43,7 +43,7 @@ class OrderLifecycleService
             }
 
             $shipment = $order->shipment()->first();
-            if ($shipment && ! in_array(data_get($shipment->metadata, 'booking_status'), ['rejected', 'cancelled'], true)) {
+            if ($shipment && ! in_array(data_get($shipment->metadata, 'booking_status'), ['pending_retry', 'retry_required', 'rejected', 'cancelled'], true)) {
                 $this->invalid('order', 'This order has a shipment or a pending carrier booking.');
             }
 
@@ -110,7 +110,7 @@ class OrderLifecycleService
             $address = Address::whereKey($address->id)->where('user_id', $userId)->firstOrFail();
             $shipment = $order->shipment()->first();
             if (! in_array($order->status, ['pending_payment', 'confirmed'], true)
-                || ($shipment && ! in_array(data_get($shipment->metadata, 'booking_status'), ['rejected', 'cancelled'], true))) {
+                || ($shipment && ! in_array(data_get($shipment->metadata, 'booking_status'), ['pending_retry', 'retry_required', 'rejected', 'cancelled'], true))) {
                 $this->invalid('address_id', 'The delivery address can no longer be changed.');
             }
 
@@ -135,7 +135,7 @@ class OrderLifecycleService
         }, 3);
     }
 
-    public function ship(Order $order, array $data, int $actorId): Order
+    public function ship(Order $order, array $data, ?int $actorId = null): Order
     {
         return DB::transaction(function () use ($order, $data, $actorId) {
             $order = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
@@ -146,7 +146,13 @@ class OrderLifecycleService
                 $this->invalid('order', 'Online-payment orders must be paid before shipping.');
             }
             $shipment = $order->shipment()->lockForUpdate()->first();
-            if ($shipment && ($shipment->id !== ($data['booking_id'] ?? null) || $shipment->tracking_number !== $data['tracking_number'] || data_get($shipment->metadata, 'booking_status') !== 'booked')) {
+            $bookingStatus = data_get($shipment?->metadata, 'booking_status');
+            $reusableRetryShipment = $shipment && in_array($bookingStatus, ['pending_retry', 'retry_required', 'rejected', 'cancelled'], true);
+            $matchingBookedShipment = $shipment
+                && $shipment->id === ($data['booking_id'] ?? null)
+                && $shipment->tracking_number === $data['tracking_number']
+                && $bookingStatus === 'booked';
+            if ($shipment && ! $matchingBookedShipment && ! $reusableRetryShipment) {
                 $this->invalid('tracking_number', 'This order already has a shipment.');
             }
 
@@ -167,7 +173,7 @@ class OrderLifecycleService
                 'description' => $data['note'] ?? 'Order handed to courier.',
                 'location' => $data['location'] ?? null,
                 'occurred_at' => now(),
-                'source' => 'admin',
+                'source' => $actorId === null ? 'system' : 'admin',
                 'created_by' => $actorId,
             ]);
             $order->reservations()->where('status', 'reserved')->update([

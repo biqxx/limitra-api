@@ -5,13 +5,18 @@ namespace App\Services\Order;
 use App\Models\Commerce\PromotionRedemption;
 use App\Models\Order\InventoryReservation;
 use App\Models\Order\Order;
+use App\Models\Payment\Payment;
 use App\Models\Product\Product;
 use App\Models\Product\ProductVariant;
 use App\Models\User;
 use App\Notifications\InventoryReservationExpiredNotification;
+use App\Services\Payment\PaymentSettlementService;
+use App\Services\Payment\PaystackService;
 use App\Services\Payment\WalletCheckoutService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class InventoryReservationService
 {
@@ -42,6 +47,10 @@ class InventoryReservationService
 
     public function releaseOrder(int $orderId): bool
     {
+        if ($this->settlePendingPaystackPayment($orderId)) {
+            return false;
+        }
+
         return DB::transaction(function () use ($orderId): bool {
             $order = Order::query()->whereKey($orderId)->lockForUpdate()->first();
 
@@ -103,6 +112,41 @@ class InventoryReservationService
 
             return true;
         }, 3);
+    }
+
+    private function settlePendingPaystackPayment(int $orderId): bool
+    {
+        if (! filled(config('services.paystack.secret_key'))) {
+            return false;
+        }
+
+        $pendingPayment = Payment::query()
+            ->where('order_id', $orderId)
+            ->where('provider', 'paystack')
+            ->where('status', 'pending')
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $pendingPayment) {
+            return false;
+        }
+
+        try {
+            $transaction = app(PaystackService::class)->verifyTransaction($pendingPayment->reference);
+            if (strtolower((string) ($transaction['status'] ?? '')) === 'success') {
+                app(PaymentSettlementService::class)->apply($pendingPayment, $transaction);
+
+                return true;
+            }
+        } catch (Throwable $exception) {
+            Log::warning('Paystack check before reservation expiry failed', [
+                'order_id' => $orderId,
+                'reference' => $pendingPayment->reference,
+                'error' => $exception->getMessage(),
+            ]);
+        }
+
+        return false;
     }
 
     public function restoreForLatePayment(Order $order): bool

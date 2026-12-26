@@ -3,6 +3,7 @@
 namespace App\Services\Payment;
 
 use App\Exceptions\PaymentGatewayException;
+use App\Jobs\EnsureOrderGigBookingJob;
 use App\Models\Commerce\PromotionRedemption;
 use App\Models\Payment\Payment;
 use App\Models\User;
@@ -95,8 +96,12 @@ class PaymentSettlementService
                     $this->microstores->recordOrder($order);
                     $orderId = $order->id;
                     $recipientUserId = $order->user_id;
-                    DB::afterCommit(static function () use ($orderId, $recipientUserId): void {
+                    $deliveryMethod = $order->delivery_method;
+                    DB::afterCommit(static function () use ($orderId, $recipientUserId, $deliveryMethod): void {
                         User::find($recipientUserId)?->notify(new OrderConfirmedNotification($orderId));
+                        if ($deliveryMethod === 'gig') {
+                            EnsureOrderGigBookingJob::dispatch($orderId);
+                        }
                     });
                 }
 

@@ -59,6 +59,7 @@ return [
     ],
 
     'gig' => [
+        'booking_enabled' => filter_var(env('GIG_BOOKING_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
         'base_url' => env('GIG_BASE_URL'),
         'email' => env('GIG_EMAIL'),
         'password' => env('GIG_PASSWORD'),

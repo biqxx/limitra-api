@@ -5,6 +5,8 @@ namespace App\Services\Logistics;
 use App\Exceptions\GigLogisticsException;
 use App\Models\Order\Order;
 use App\Models\Order\Shipment;
+use App\Models\User;
+use App\Notifications\GigBookingRetryRequiredNotification;
 use App\Services\Order\OrderLifecycleService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -21,7 +23,7 @@ class GigShipmentService
     /**
      * @param  array<string, mixed>  $options
      */
-    public function dispatch(Order $order, array $options, int $actorId): Order
+    public function dispatch(Order $order, array $options, ?int $actorId = null): Order
     {
         $order->loadMissing(['items.product.sources', 'shippingAddress']);
 
@@ -37,11 +39,18 @@ class GigShipmentService
             ]);
         }
 
+        if (! $this->gig->isBookingEnabled()) {
+            $reason = 'GIG Logistics booking is currently paused pending account confirmation.';
+            $this->recordRetryRequired($order, $reason, 'pending_retry');
+
+            throw new GigLogisticsException($reason.' Order remains confirmed and paid.', 503);
+        }
+
         $existing = $order->shipment;
         if ($existing && data_get($existing->metadata, 'booking_status') === 'booked') {
             return $this->finalizeBooking($order, $existing, $options, $actorId);
         }
-        if ($existing && ! in_array(data_get($existing->metadata, 'booking_status'), ['cancelled', 'rejected'], true)) {
+        if ($existing && ! in_array(data_get($existing->metadata, 'booking_status'), ['pending_retry', 'retry_required', 'cancelled', 'rejected'], true)) {
             throw ValidationException::withMessages([
                 'order' => [data_get($existing->metadata, 'booking_status') === 'booking'
                     ? 'A GIG booking is pending confirmation. Check the carrier before retrying.'
@@ -173,12 +182,61 @@ class GigShipmentService
         return $this->finalizeBooking($order, $booking, $options, $actorId);
     }
 
+    public function recordRetryRequired(Order $order, string $reason, string $bookingStatus = 'retry_required'): Shipment
+    {
+        $existing = $order->shipment()->first();
+        $history = data_get($existing?->metadata, 'previous_bookings', []);
+        $trackingNumber = $existing?->tracking_number ?: 'pending-gig-'.$order->id;
+
+        return $order->shipment()->updateOrCreate([], [
+            'courier' => 'gig',
+            'tracking_number' => $trackingNumber,
+            'status' => 'exception',
+            'shipped_at' => $existing?->shipped_at,
+            'delivered_at' => null,
+            'metadata' => array_merge($existing?->metadata ?? [], [
+                'booking_status' => $bookingStatus,
+                'booking_error' => $reason,
+                'booking_failed_at' => now()->toIso8601String(),
+                'previous_bookings' => $history,
+            ]),
+        ]);
+    }
+
+    public function notifyAdminsRetryRequired(Order $order, string $reason, bool $bookingPaused = false): void
+    {
+        $address = $order->shipping_address ?? [];
+        $customerName = (string) ($address['recipient_name'] ?? 'Customer');
+        $destinationSummary = trim(implode(', ', array_filter([
+            $address['line1'] ?? null,
+            $address['city'] ?? null,
+            $address['state'] ?? null,
+            isset($address['gig_station_id']) ? 'GIG Station #'.$address['gig_station_id'] : null,
+            isset($address['gig_service_centre_id']) ? 'Service Centre #'.$address['gig_service_centre_id'] : null,
+        ])));
+
+        $admins = User::query()->where('role', 'admin')->get();
+        foreach ($admins as $admin) {
+            $admin->notify(new GigBookingRetryRequiredNotification(
+                $order->id,
+                (string) $order->number,
+                $customerName,
+                (string) $order->contact_email,
+                $destinationSummary !== '' ? $destinationSummary : 'Nigeria',
+                $reason,
+                $bookingPaused,
+            ));
+        }
+    }
+
     private function reserveBooking(Order $order, bool $forceRetry = false): Shipment
     {
         return DB::transaction(function () use ($order, $forceRetry): Shipment {
             $locked = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
             $previous = $locked->shipment()->lockForUpdate()->first();
-            $rebookableStatuses = $forceRetry ? ['cancelled', 'rejected', 'booking'] : ['cancelled', 'rejected'];
+            $rebookableStatuses = $forceRetry
+                ? ['pending_retry', 'retry_required', 'cancelled', 'rejected', 'booking']
+                : ['pending_retry', 'retry_required', 'cancelled', 'rejected'];
             if (! in_array($locked->status, ['confirmed', 'processing'], true) || $locked->payment_status !== 'paid'
                 || $locked->shipping_address !== $order->shipping_address
                 || ($previous && ! in_array(data_get($previous->metadata, 'booking_status'), $rebookableStatuses, true))) {
@@ -201,7 +259,7 @@ class GigShipmentService
         });
     }
 
-    private function finalizeBooking(Order $order, Shipment $booking, array $options, int $actorId): Order
+    private function finalizeBooking(Order $order, Shipment $booking, array $options, ?int $actorId): Order
     {
         return $this->lifecycle->ship($order, [
             'booking_id' => $booking->id,
@@ -278,7 +336,7 @@ class GigShipmentService
     private function requireGigShipment(Order $order): Shipment
     {
         $shipment = $order->shipment;
-        if (! $shipment || $shipment->courier !== 'gig' || ! $shipment->tracking_number || in_array(data_get($shipment->metadata, 'booking_status'), ['booking', 'rejected'], true)) {
+        if (! $shipment || $shipment->courier !== 'gig' || ! $shipment->tracking_number || in_array(data_get($shipment->metadata, 'booking_status'), ['booking', 'pending_retry', 'retry_required', 'rejected'], true)) {
             throw new RuntimeException('Order does not have a GIG Logistics shipment.');
         }
 

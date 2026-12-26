@@ -128,12 +128,15 @@ class OrderController extends BaseController
             'estimated_delivery_at' => ['nullable', 'date', 'after:now'],
             'location' => ['nullable', 'string', 'max:150'],
             'note' => ['nullable', 'string', 'max:255'],
+            'force_retry' => ['nullable', 'boolean'],
         ]);
 
         try {
             $order = $gigShipments->dispatch($order, $data, (int) auth('api')->id());
         } catch (RuntimeException $exception) {
-            return $this->error($exception->getMessage(), 502);
+            $status = $exception->getCode() === 503 ? 422 : 502;
+
+            return $this->error($exception->getMessage(), $status);
         }
 
         return $this->success(new OrderResource($order->load(self::DETAIL_RELATIONS)), 'Order dispatched to GIG Logistics.');

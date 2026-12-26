@@ -14,6 +14,11 @@ class GigLogisticsService
 
     public const PICKUP_SERVICE_CENTRE = 1;
 
+    public function isBookingEnabled(): bool
+    {
+        return (bool) config('services.gig.booking_enabled', false);
+    }
+
     private function cachePrefix(): string
     {
         return 'gig:'.hash('sha256', config('services.gig.base_url').'|'.config('services.gig.email'));
@@ -242,10 +247,15 @@ class GigLogisticsService
             $shipmentItems = $items && count($items) > 0
                 ? $items
                 : [[
+                    'ItemName' => 'E-commerce Order',
                     'Description' => 'E-commerce Order',
                     'Quantity' => 1,
-                    'ShipmentType' => 0,
+                    'ShipmentType' => 1,
                     'Weight' => $effectiveWeight,
+                    'IsVolumetric' => false,
+                    'Length' => 10,
+                    'Width' => 10,
+                    'Height' => 10,
                     'SpecialPackageId' => $specialPackageId,
                 ]];
 
@@ -286,6 +296,10 @@ class GigLogisticsService
      */
     public function createPreshipment(array $payload): array
     {
+        if (! $this->isBookingEnabled()) {
+            throw new GigLogisticsException('GIG Logistics booking is currently paused pending account confirmation.', 503);
+        }
+
         return $this->request('post', '/capture/preshipment', $payload);
     }
 

@@ -192,7 +192,7 @@ class GigShipmentService
             'courier' => 'gig',
             'tracking_number' => $trackingNumber,
             'status' => 'exception',
-            'shipped_at' => $existing?->shipped_at,
+            'shipped_at' => $existing?->shipped_at ?? now(),
             'delivered_at' => null,
             'metadata' => array_merge($existing?->metadata ?? [], [
                 'booking_status' => $bookingStatus,

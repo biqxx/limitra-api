@@ -31,7 +31,7 @@ class SearchProductsTool implements Tool
     {
         return [
             'name' => $this->getName(),
-            'description' => 'Unified smart product search returning up to 25 best-matching active products ranked by fuzzy/full-text relevance (name, description, brand, SKU, category, subcategory, specs, variants) blended with sales, cart/favourite popularity, and the user\'s personal history. Call once, review the 25 candidates carefully, and recommend the best 3 (maximum 5) to the customer.',
+            'description' => 'Unified smart product search returning up to 25 best-matching active products ranked by fuzzy/full-text relevance (name, description, brand, SKU, category, subcategory, specs, variants) blended with sales, cart/favourite popularity, and the user\'s personal history. Call once, review the 25 candidates carefully, and recommend the best 3 (maximum 5) to the customer. Always end your final reply with [[PRODUCT_IDS:id1,id2,id3]] (prefer 3, max 5) or [[PRODUCT_IDS:none]] if asking a clarifying question.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [

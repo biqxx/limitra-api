@@ -369,14 +369,17 @@ class WebConversationService
         } else {
             // Fallback when a model omits the [[PRODUCT_IDS:...]] marker.
             $lowerContent = mb_strtolower($rawContent);
-            $matchedByName = $uniqueCandidates->filter(function (array $p) use ($lowerContent): bool {
-                $name = mb_strtolower(trim((string) ($p['name'] ?? '')));
+            $matched = [];
+            foreach ($uniqueCandidates as $p) {
+                $offset = $this->findProductMentionOffset($p, $rawContent, $lowerContent);
+                if ($offset !== null) {
+                    $matched[] = ['offset' => $offset, 'product' => $p];
+                }
+            }
 
-                return $name !== '' && str_contains($lowerContent, $name);
-            })->values();
-
-            if ($matchedByName->isNotEmpty()) {
-                $selectedProducts = $matchedByName->take(5);
+            if ($matched !== []) {
+                usort($matched, static fn (array $a, array $b): int => $a['offset'] <=> $b['offset']);
+                $selectedProducts = collect($matched)->take(5)->pluck('product')->values();
             } elseif (
                 $uniqueCandidates->count() > 1
                 && str_ends_with(trim($rawContent), '?')
@@ -393,6 +396,64 @@ class WebConversationService
             'actions' => $actions->values()->all(),
             'cleaned_content' => $cleanedContent,
         ];
+    }
+
+    /**
+     * Find the character offset where a candidate product is mentioned in the
+     * assistant reply — handles exact names as well as paraphrased long titles
+     * identified by exact price plus brand or significant title token overlap.
+     *
+     * @param  array<string, mixed>  $product
+     */
+    private function findProductMentionOffset(array $product, string $rawContent, string $lowerContent): ?int
+    {
+        $name = mb_strtolower(trim((string) ($product['name'] ?? '')));
+        if ($name !== '') {
+            $exactPos = mb_strpos($lowerContent, $name);
+            if ($exactPos !== false) {
+                return $exactPos;
+            }
+        }
+
+        $intPrice = (int) round((float) ($product['price'] ?? 0));
+        if ($intPrice <= 0) {
+            return null;
+        }
+
+        $commaPrice = number_format($intPrice, 0, '.', ',');
+        $plainPrice = (string) $intPrice;
+        $pricePattern = '/(?<![\d,])(?:'.preg_quote($commaPrice, '/').'|'.preg_quote($plainPrice, '/').')(?![\d])/u';
+
+        if (! preg_match($pricePattern, $rawContent, $priceMatch, PREG_OFFSET_CAPTURE)) {
+            return null;
+        }
+
+        $brand = mb_strtolower(trim((string) ($product['brand'] ?? '')));
+        $brandMatched = mb_strlen($brand) >= 2 && str_contains($lowerContent, $brand);
+
+        if (! $brandMatched) {
+            $stopWords = ['with', 'from', 'that', 'this', 'your', 'women', 'black', 'white', 'size', 'inch', 'pack', 'best', 'free', 'sale'];
+            $tokens = array_values(array_unique(array_filter(
+                preg_split('/[^\p{L}\p{N}]+/u', $name, -1, PREG_SPLIT_NO_EMPTY) ?: [],
+                static fn (string $token): bool => mb_strlen($token) >= 4 && ! in_array($token, $stopWords, true),
+            )));
+            $overlap = 0;
+            foreach ($tokens as $token) {
+                if (str_contains($lowerContent, $token)) {
+                    $overlap++;
+                    if ($overlap >= 2) {
+                        break;
+                    }
+                }
+            }
+            if ($overlap < 2) {
+                return null;
+            }
+        }
+
+        $byteOffset = (int) $priceMatch[0][1];
+
+        return mb_strlen(substr($rawContent, 0, $byteOffset));
     }
 
     private function assertOwner(Conversation $conversation, ?User $user, ?string $guestToken = null): void

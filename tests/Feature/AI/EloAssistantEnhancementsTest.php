@@ -103,6 +103,67 @@ class EloAssistantEnhancementsTest extends TestCase
         $this->assertSame([12, 3, 25], array_column($res->json('data.products'), 'id'));
     }
 
+    public function test_tool_output_matches_paraphrased_titles_by_price_and_tokens_when_marker_omitted(): void
+    {
+        $candidates = [
+            ['id' => 101, 'name' => 'Short Curly Wigs Brazilian Virgin Human Hair Bob 150 Density', 'brand' => 'Amecire', 'price' => 69900],
+            ['id' => 102, 'name' => '28 Inch Long Deep Wave Synthetic Lace Front Wig', 'brand' => 'CLIONE', 'price' => 65500],
+            ['id' => 103, 'name' => 'Unrelated Straight Silk Wig', 'brand' => 'Other', 'price' => 50000],
+            ['id' => 104, 'name' => 'Short Pixie Cut Curly Wave Wig With Bangs', 'brand' => 'MGOKEMAY', 'price' => 38700],
+        ];
+
+        $tool = new class($candidates) implements Tool
+        {
+            /** @param array<int, array<string, mixed>> $candidates */
+            public function __construct(private array $candidates) {}
+
+            public function getName(): string
+            {
+                return 'search_products';
+            }
+
+            public function getDefinition(): array
+            {
+                return ['name' => 'search_products', 'description' => 'mock', 'input_schema' => ['type' => 'object', 'properties' => []]];
+            }
+
+            public function execute(array $arguments, ToolContext $context): mixed
+            {
+                return $this->candidates;
+            }
+        };
+
+        $driver = new class implements AgentDriver
+        {
+            private int $turn = 0;
+
+            public function complete(array $messages, array $toolDefinitions, string $systemContext = '', bool $highReasoning = false): AgentResponse
+            {
+                $this->turn++;
+                if ($this->turn === 1) {
+                    return new AgentResponse(null, [['id' => 'c1', 'name' => 'search_products', 'arguments' => ['query' => 'curly wig']]], 'tool_use');
+                }
+
+                return new AgentResponse(
+                    "Top picks:\n1. Short Pixie Curly (MGOKEMAY) — ₦38,700\n2. 28-inch Deep Wave Synthetic — ₦65,500\n3. Short Curly Brazilian Hair (Amecire) — ₦69,900",
+                    [],
+                    'end_turn',
+                );
+            }
+        };
+
+        $this->app->instance(AgentService::class, new AgentService($driver, [$tool]));
+        $user = User::factory()->create(['role' => 'user', 'status' => 'active']);
+        $convo = Conversation::create(['user_id' => $user->id, 'platform' => 'web', 'status' => 'open']);
+
+        $res = $this->actingAs($user, 'api')->postJson("/api/v1/ai/conversations/{$convo->id}/messages", [
+            'text' => 'curly wig',
+            'client_message_id' => 'elo-paraphrase-001',
+        ])->assertCreated();
+
+        $this->assertSame([104, 102, 101], array_column($res->json('data.products'), 'id'));
+    }
+
     public function test_clarifying_question_with_none_marker_returns_zero_product_cards(): void
     {
         $tool = new class implements Tool
@@ -187,6 +248,7 @@ class EloAssistantEnhancementsTest extends TestCase
             'courier' => 'GIG Logistics',
             'tracking_number' => 'GIG-123456',
             'status' => 'in_transit',
+            'shipped_at' => now(),
         ]);
         $ret = ReturnRequest::create([
             'number' => 'RET-001',

@@ -59,8 +59,14 @@ return [
     ],
 
     'gig' => [
+        'env' => env('GIG_ENV', 'development'),
         'booking_enabled' => filter_var(env('GIG_BOOKING_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
-        'base_url' => env('GIG_BASE_URL'),
+        'base_url' => env(
+            'GIG_BASE_URL',
+            env('GIG_ENV', 'development') === 'production'
+                ? 'https://thirdpartynode.theagilitysystems.com'
+                : 'https://dev-thirdpartynode.theagilitysystems.com',
+        ),
         'email' => env('GIG_EMAIL'),
         'password' => env('GIG_PASSWORD'),
         'timeout' => ($v = env('GIG_TIMEOUT')) !== null && $v !== '' ? (int) $v : 15,
@@ -72,7 +78,7 @@ return [
         'sender_latitude' => ($v = env('GIG_SENDER_LATITUDE')) !== null && $v !== '' ? (float) $v : 6.451,
         'sender_longitude' => ($v = env('GIG_SENDER_LONGITUDE')) !== null && $v !== '' ? (float) $v : 3.4844,
         'default_weight_kg' => ($v = env('GIG_DEFAULT_WEIGHT_KG')) !== null && $v !== '' ? (float) $v : 1.0,
-        'default_vehicle_type' => ($v = env('GIG_DEFAULT_VEHICLE_TYPE')) !== null && $v !== '' ? (int) $v : 2,
+        'default_vehicle_type' => ($v = env('GIG_DEFAULT_VEHICLE_TYPE')) !== null && $v !== '' ? (int) $v : 1,
         'default_pickup_options' => ($v = env('GIG_DEFAULT_PICKUP_OPTIONS')) !== null && $v !== '' ? (int) $v : 0,
         'default_special_package_id' => ($v = env('GIG_DEFAULT_SPECIAL_PACKAGE_ID')) !== null && $v !== '' ? (int) $v : 0,
         'token_cache_ttl' => ($v = env('GIG_TOKEN_CACHE_TTL')) !== null && $v !== '' ? (int) $v : 43200,

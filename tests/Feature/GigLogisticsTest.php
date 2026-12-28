@@ -77,6 +77,49 @@ class GigLogisticsTest extends TestCase
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/price/v3') && $request['PickUpOptions'] === 1);
     }
 
+    public function test_corrupt_out_of_nigeria_coordinates_are_replaced_and_vehicle_type_scales_with_weight(): void
+    {
+        config([
+            'services.gig.base_url' => 'https://gig.test',
+            'services.gig.email' => 'test@example.test',
+            'services.gig.password' => 'test-fixture-password',
+            'services.gig.default_vehicle_type' => 1,
+        ]);
+        Cache::flush();
+        Http::preventStrayRequests();
+        Http::fake([
+            'gig.test/login' => Http::response(['data' => ['access-token' => 'test-token']]),
+            'gig.test/localstations/get' => Http::response(['data' => [
+                ['StationId' => 3, 'StationName' => 'ABUJA', 'StationCode' => 'ABV'],
+                ['StationId' => 11, 'StationName' => 'CALABAR', 'StationCode' => 'CAL'],
+                ['StationId' => 10, 'StationName' => 'BAUCHI', 'StationCode' => 'BAU'],
+            ]]),
+            'gig.test/servicecentresbystation*' => Http::response(['data' => [
+                ['ServiceCentreId' => 483, 'ServiceCentreName' => 'Wuse Germany', 'Latitude' => 51.0314, 'Longitude' => 13.7267],
+                ['ServiceCentreId' => 40, 'ServiceCentreName' => 'Calabar Australia', 'Latitude' => -34.9018, 'Longitude' => 138.6424],
+                ['ServiceCentreId' => 39, 'ServiceCentreName' => 'Bauchi Placeholder', 'Latitude' => 1.0, 'Longitude' => 1.0],
+                ['ServiceCentreId' => 999, 'ServiceCentreName' => 'ZZTTEST1-HUB', 'Latitude' => 6.5, 'Longitude' => 3.3],
+            ]]),
+        ]);
+
+        $gig = app(GigLogisticsService::class);
+        $abuja = $gig->resolveLocation(3, 483);
+        $calabar = $gig->resolveLocation(11, 40);
+        $bauchi = $gig->resolveLocation(10, 39);
+
+        $this->assertTrue(GigLogisticsService::isValidNigeriaCoordinate($abuja['latitude'], $abuja['longitude']));
+        $this->assertTrue(GigLogisticsService::isValidNigeriaCoordinate($calabar['latitude'], $calabar['longitude']));
+        $this->assertTrue(GigLogisticsService::isValidNigeriaCoordinate($bauchi['latitude'], $bauchi['longitude']));
+        $this->assertFalse(GigLogisticsService::isValidNigeriaCoordinate(51.0314, 13.7267));
+        $this->assertFalse(GigLogisticsService::isValidNigeriaCoordinate(1.0, 1.0));
+        $this->assertSame([], array_filter($gig->serviceCentres(3), fn ($c) => $c['id'] === 999));
+
+        $this->assertSame(GigLogisticsService::VEHICLE_BIKE, GigLogisticsService::vehicleTypeForWeight(1.0, 1));
+        $this->assertSame(GigLogisticsService::VEHICLE_BIKE, GigLogisticsService::vehicleTypeForWeight(20.0, 1));
+        $this->assertSame(GigLogisticsService::VEHICLE_CAR, GigLogisticsService::vehicleTypeForWeight(25.0, 1));
+        $this->assertSame(GigLogisticsService::VEHICLE_VAN, GigLogisticsService::vehicleTypeForWeight(55.0, 1));
+    }
+
     public function test_shipping_can_be_cancelled_and_rebooked_and_carrier_tracking_updates_order(): void
     {
         config(['services.gig.booking_enabled' => true]);

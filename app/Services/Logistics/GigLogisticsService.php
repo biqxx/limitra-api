@@ -14,6 +14,106 @@ class GigLogisticsService
 
     public const PICKUP_SERVICE_CENTRE = 1;
 
+    public const VEHICLE_CAR = 0;
+
+    public const VEHICLE_BIKE = 1;
+
+    public const VEHICLE_VAN = 2;
+
+    /**
+     * Verified Nigerian city fallback coordinates for stations whose GIG
+     * service-centre records contain missing or corrupt out-of-country coords.
+     *
+     * @var array<string, array{0: float, 1: float}>
+     */
+    private const STATION_FALLBACK_COORDS = [
+        'ABA' => [5.1066, 7.3667],
+        'ABL' => [6.3249, 8.1137],
+        'ABAKALIKI' => [6.3249, 8.1137],
+        'ABEOKU' => [7.1475, 3.3619],
+        'ABEOKUTA' => [7.1475, 3.3619],
+        'ABV' => [9.0765, 7.3986],
+        'ABUJA' => [9.0765, 7.3986],
+        'ADO' => [7.6211, 5.2215],
+        'ADO EKITI' => [7.6211, 5.2215],
+        'AKE' => [7.2571, 5.2058],
+        'AKURE' => [7.2571, 5.2058],
+        'ASA' => [6.1982, 6.7319],
+        'ASABA' => [6.1982, 6.7319],
+        'AUC' => [7.0676, 6.2636],
+        'AUCHI' => [7.0676, 6.2636],
+        'AWKA' => [6.2107, 7.0741],
+        'BAU' => [10.3158, 9.8442],
+        'BAUCHI' => [10.3158, 9.8442],
+        'BNI' => [6.3350, 5.6037],
+        'BENIN' => [6.3350, 5.6037],
+        'CAL' => [4.9757, 8.3417],
+        'CALABAR' => [4.9757, 8.3417],
+        'ENU' => [6.4584, 7.5464],
+        'ENUGU' => [6.4584, 7.5464],
+        'IBA' => [7.3775, 3.9470],
+        'IBADAN' => [7.3775, 3.9470],
+        'ILR' => [8.4966, 4.5421],
+        'ILORIN' => [8.4966, 4.5421],
+        'JOS' => [9.8965, 8.8583],
+        'KAD' => [10.5105, 7.4165],
+        'KADUNA' => [10.5105, 7.4165],
+        'KAN' => [12.0022, 8.5920],
+        'KANO' => [12.0022, 8.5920],
+        'KAT' => [12.9908, 7.6018],
+        'KATSINA' => [12.9908, 7.6018],
+        'LOS' => [6.5244, 3.3792],
+        'LAGOS' => [6.5244, 3.3792],
+        'LKJ' => [7.7969, 6.7405],
+        'LOKOJA' => [7.7969, 6.7405],
+        'MAI' => [11.8311, 13.1510],
+        'MAIDUGURI' => [11.8311, 13.1510],
+        'MDI' => [7.7322, 8.5391],
+        'MAKURDI' => [7.7322, 8.5391],
+        'MNA' => [9.6139, 6.5569],
+        'MINNA' => [9.6139, 6.5569],
+        'NNE' => [6.0195, 6.9172],
+        'NNEWI' => [6.0195, 6.9172],
+        'OGB' => [8.1335, 4.2407],
+        'OGBOMOSHO' => [8.1335, 4.2407],
+        'ONA' => [6.1498, 6.7857],
+        'ONITSHA' => [6.1498, 6.7857],
+        'ORI' => [5.4836, 7.0333],
+        'OWERRI' => [5.4836, 7.0333],
+        'PHC' => [4.8156, 7.0498],
+        'PORT HARCOURT' => [4.8156, 7.0498],
+        'UYO' => [5.0377, 7.9128],
+        'QRW' => [5.5167, 5.7500],
+        'WARRI' => [5.5167, 5.7500],
+        'ZRI' => [11.0667, 7.7000],
+        'ZARIA' => [11.0667, 7.7000],
+    ];
+
+    public static function isValidNigeriaCoordinate(mixed $lat, mixed $lng): bool
+    {
+        if (! is_numeric($lat) || ! is_numeric($lng)) {
+            return false;
+        }
+
+        $latF = (float) $lat;
+        $lngF = (float) $lng;
+
+        return $latF >= 4.0 && $latF <= 14.2 && $lngF >= 2.5 && $lngF <= 15.0;
+    }
+
+    public static function vehicleTypeForWeight(float $weightKg, ?int $configured = null): int
+    {
+        if ($weightKg > 50.0) {
+            return self::VEHICLE_VAN;
+        }
+
+        if ($weightKg > 20.0) {
+            return self::VEHICLE_CAR;
+        }
+
+        return $configured ?? self::VEHICLE_BIKE;
+    }
+
     public function isBookingEnabled(): bool
     {
         return (bool) config('services.gig.booking_enabled', false);
@@ -115,17 +215,25 @@ class GigLogisticsService
 
             return collect($rows)
                 ->filter(fn ($row): bool => is_array($row))
-                ->map(fn (array $row): array => [
-                    'id' => (int) ($row['ServiceCentreId'] ?? 0),
-                    'name' => trim((string) ($row['ServiceCentreName'] ?? '')),
-                    'code' => trim((string) ($row['ServiceCentreCode'] ?? '')),
-                    'station_id' => (int) ($row['StationId'] ?? $stationId),
-                    'station_name' => trim((string) ($row['StationName'] ?? '')),
-                    'address' => trim((string) ($row['Address'] ?? '')),
-                    'latitude' => isset($row['Latitude']) ? (float) $row['Latitude'] : null,
-                    'longitude' => isset($row['Longitude']) ? (float) $row['Longitude'] : null,
-                ])
-                ->filter(fn (array $row): bool => $row['id'] > 0 && $row['name'] !== '')
+                ->map(function (array $row) use ($stationId): array {
+                    $rawLat = isset($row['Latitude']) && is_numeric($row['Latitude']) ? (float) $row['Latitude'] : null;
+                    $rawLng = isset($row['Longitude']) && is_numeric($row['Longitude']) ? (float) $row['Longitude'] : null;
+                    $validCoords = self::isValidNigeriaCoordinate($rawLat, $rawLng);
+
+                    return [
+                        'id' => (int) ($row['ServiceCentreId'] ?? 0),
+                        'name' => trim((string) ($row['ServiceCentreName'] ?? '')),
+                        'code' => trim((string) ($row['ServiceCentreCode'] ?? '')),
+                        'station_id' => (int) ($row['StationId'] ?? $stationId),
+                        'station_name' => trim((string) ($row['StationName'] ?? '')),
+                        'address' => trim((string) ($row['Address'] ?? '')),
+                        'latitude' => $validCoords ? $rawLat : null,
+                        'longitude' => $validCoords ? $rawLng : null,
+                    ];
+                })
+                ->filter(fn (array $row): bool => $row['id'] > 0
+                    && $row['name'] !== ''
+                    && ! str_starts_with(strtoupper($row['name']), 'ZZTTEST'))
                 ->sortBy('name')
                 ->values()
                 ->all();
@@ -162,13 +270,25 @@ class GigLogisticsService
             return null;
         }
 
-        $lat = ($centre['latitude'] ?? null);
-        $lng = ($centre['longitude'] ?? null);
-        if ($lat !== null && abs($lat) <= 1.5 && $lng !== null && abs($lng) <= 1.5) {
-            $fallback = collect($centres)->first(fn (array $c): bool => ($c['latitude'] ?? 0) > 2 || ($c['longitude'] ?? 0) > 2);
-            if ($fallback) {
-                $lat = $fallback['latitude'];
-                $lng = $fallback['longitude'];
+        $lat = $centre['latitude'] ?? null;
+        $lng = $centre['longitude'] ?? null;
+        if (! self::isValidNigeriaCoordinate($lat, $lng)) {
+            $fallbackCentre = collect($centres)->first(
+                fn (array $c): bool => self::isValidNigeriaCoordinate($c['latitude'] ?? null, $c['longitude'] ?? null),
+            );
+            if ($fallbackCentre) {
+                $lat = (float) $fallbackCentre['latitude'];
+                $lng = (float) $fallbackCentre['longitude'];
+            } else {
+                $stationFallback = self::STATION_FALLBACK_COORDS[strtoupper($station['code'])]
+                    ?? self::STATION_FALLBACK_COORDS[strtoupper($station['name'])]
+                    ?? null;
+                if ($stationFallback) {
+                    [$lat, $lng] = $stationFallback;
+                } else {
+                    $lat = null;
+                    $lng = null;
+                }
             }
         }
 
@@ -204,15 +324,20 @@ class GigLogisticsService
             throw new GigLogisticsException('GIG Logistics pickup option is invalid.');
         }
         $senderStationId = (int) config('services.gig.sender_station_id', 4);
-        $vehicleType = (int) config('services.gig.default_vehicle_type', 2);
+        $vehicleType = self::vehicleTypeForWeight(
+            $effectiveWeight,
+            (int) config('services.gig.default_vehicle_type', self::VEHICLE_BIKE),
+        );
         $specialPackageId = (int) config('services.gig.default_special_package_id', 0);
 
         $location = $this->resolveLocation($receiverStationId, $receiverServiceCentreId);
         if (! $location || ($effectivePickup === self::PICKUP_SERVICE_CENTRE && ! $receiverServiceCentreId)) {
             throw new GigLogisticsException('A valid GIG delivery location is required.');
         }
-        $receiverLat = $effectivePickup === self::PICKUP_SERVICE_CENTRE ? $location['latitude'] : ($latitude ?? $location['latitude']);
-        $receiverLng = $effectivePickup === self::PICKUP_SERVICE_CENTRE ? $location['longitude'] : ($longitude ?? $location['longitude']);
+        $useCallerCoords = $effectivePickup === self::PICKUP_HOME_DELIVERY
+            && self::isValidNigeriaCoordinate($latitude, $longitude);
+        $receiverLat = $useCallerCoords ? (float) $latitude : $location['latitude'];
+        $receiverLng = $useCallerCoords ? (float) $longitude : $location['longitude'];
 
         if ($receiverLat === null || $receiverLng === null) {
             throw new GigLogisticsException('GIG Logistics did not provide coordinates for this delivery location.');

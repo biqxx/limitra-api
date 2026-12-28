@@ -80,11 +80,24 @@ class GigShipmentService
         if (! $location || ($isPickup && ! $receiverCentreId)) {
             throw ValidationException::withMessages(['shipping_address' => ['A valid GIG delivery location is required.']]);
         }
-        $receiverLat = $isPickup ? $location['latitude'] : ($address['latitude'] ?? $order->shippingAddress?->latitude ?? $location['latitude']);
-        $receiverLng = $isPickup ? $location['longitude'] : ($address['longitude'] ?? $order->shippingAddress?->longitude ?? $location['longitude']);
+        $addressLat = $address['latitude'] ?? $order->shippingAddress?->latitude ?? null;
+        $addressLng = $address['longitude'] ?? $order->shippingAddress?->longitude ?? null;
+        $useAddressCoords = ! $isPickup && GigLogisticsService::isValidNigeriaCoordinate($addressLat, $addressLng);
+        $receiverLat = $useAddressCoords ? (float) $addressLat : $location['latitude'];
+        $receiverLng = $useAddressCoords ? (float) $addressLng : $location['longitude'];
         if ($receiverLat === null || $receiverLng === null) {
             throw new GigLogisticsException('GIG Logistics did not provide coordinates for this delivery location.');
         }
+
+        $totalWeightKg = (float) $order->items->sum(
+            fn ($item): float => $this->itemWeightKg($item->product) * max(1, (int) $item->quantity),
+        );
+        $vehicleType = isset($options['vehicle_type'])
+            ? (int) $options['vehicle_type']
+            : GigLogisticsService::vehicleTypeForWeight(
+                $totalWeightKg,
+                (int) config('services.gig.default_vehicle_type', GigLogisticsService::VEHICLE_BIKE),
+            );
 
         $receiverAddress = trim(implode(', ', array_filter([
             $address['line1'] ?? null,
@@ -128,7 +141,7 @@ class GigShipmentService
                 ],
             ],
             'ShipmentDetails' => [
-                'VehicleType' => (int) ($options['vehicle_type'] ?? config('services.gig.default_vehicle_type', 2)),
+                'VehicleType' => $vehicleType,
                 'PickUpOptions' => $pickupType,
                 'IsBatchPickUp' => 0,
                 'IsFromAgility' => 0,
@@ -136,7 +149,7 @@ class GigShipmentService
             'ShipmentItems' => $order->items->map(fn ($item): array => [
                 'ItemName' => (string) $item->product_name,
                 'Description' => (string) $item->product_name,
-                'ShipmentType' => 0,
+                'ShipmentType' => 1,
                 'Quantity' => max(1, (int) $item->quantity),
                 'Weight' => $this->itemWeightKg($item->product),
                 'IsVolumetric' => false,

@@ -54,7 +54,36 @@ class AIProductSearchToolsTest extends TestCase
         app(AgentService::class)->respond($conversation, 'Find me a phone under 400k');
 
         $this->assertContains('search_products', $capturedTools);
-        $this->assertContains('get_product_recommendations', $capturedTools);
+        $this->assertContains('search_knowledge_base', $capturedTools);
+        $this->assertContains('escalate_to_admin', $capturedTools);
+        $this->assertNotContains('get_product_recommendations', $capturedTools);
+    }
+
+    public function test_search_products_returns_up_to_25_candidates_with_excerpt_and_signals(): void
+    {
+        $category = Category::create(['name' => 'Gadgets', 'slug' => 'gadgets']);
+        for ($i = 1; $i <= 30; $i++) {
+            Product::create([
+                'category_id' => $category->id,
+                'name' => "Limitra Gadget Pro {$i}",
+                'slug' => "limitra-gadget-pro-{$i}",
+                'sku' => "GAD-{$i}",
+                'brand' => 'Limitra',
+                'description' => "High quality portable gadget model {$i} with fast USB-C charging.",
+                'price' => 20000 + ($i * 500),
+                'stock' => 10,
+                'status' => 'active',
+            ]);
+        }
+
+        $tool = app(SearchProductsTool::class);
+        $results = $tool->execute(['query' => 'Limitra Gadget'], new ToolContext(null, 1, 'web'));
+
+        $this->assertCount(25, $results);
+        $this->assertArrayHasKey('description_excerpt', $results[0]);
+        $this->assertArrayHasKey('signals', $results[0]);
+        $this->assertArrayHasKey('order_count', $results[0]['signals']);
+        $this->assertArrayHasKey('in_user_history', $results[0]['signals']);
     }
 
     public function test_get_product_recommendations_matches_fuzzy_fields_categories_and_variant_stock_while_excluding_inactive(): void

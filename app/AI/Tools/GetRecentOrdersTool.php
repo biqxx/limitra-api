@@ -17,7 +17,7 @@ class GetRecentOrdersTool implements Tool
     {
         return [
             'name' => $this->getName(),
-            'description' => "Get a customer's recent orders.",
+            'description' => "Get a customer's recent orders with order numbers, payment/fulfilment status, item summary, and tracking numbers.",
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -36,16 +36,27 @@ class GetRecentOrdersTool implements Tool
 
         $limit = max(1, min((int) ($arguments['limit'] ?? 5), 10));
 
-        $orders = Order::where('user_id', $context->userId)
+        $orders = Order::query()
+            ->with([
+                'items:id,order_id,product_name,quantity',
+                'shipment:id,order_id,status,tracking_number',
+            ])
+            ->where('user_id', $context->userId)
             ->orderByDesc('id')
             ->limit($limit)
-            ->get(['id', 'status', 'grand_total', 'created_at']);
+            ->get(['id', 'number', 'status', 'payment_status', 'fulfilment_status', 'grand_total', 'created_at']);
 
-        return $orders->map(fn ($o) => [
+        return $orders->map(fn (Order $o): array => [
             'id' => $o->id,
+            'number' => $o->number,
             'status' => $o->status,
-            'total' => $o->grand_total,
-            'created_at' => $o->created_at->toDateTimeString(),
-        ])->toArray();
+            'payment_status' => $o->payment_status,
+            'fulfilment_status' => $o->fulfilment_status,
+            'total' => (string) $o->grand_total,
+            'item_count' => $o->items->count(),
+            'items_summary' => $o->items->take(3)->map(fn ($i): string => "{$i->quantity}× {$i->product_name}")->implode(', '),
+            'tracking_number' => $o->shipment?->tracking_number,
+            'created_at' => $o->created_at?->toDateTimeString(),
+        ])->all();
     }
 }

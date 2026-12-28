@@ -52,12 +52,16 @@ class ProcessAIMessageJob implements ShouldQueue
 
             $assistant = $agent->respondToMessage($conversation, $requestMessage);
             $output = $webConversations->toolOutput($requestMessage, $assistant);
-            $assistant->forceFill([
+            $updates = [
                 'metadata' => array_merge($assistant->metadata ?? [], [
                     'products' => $output['products'],
                     'actions' => $output['actions'],
                 ]),
-            ])->save();
+            ];
+            if ($output['cleaned_content'] !== null) {
+                $updates['content'] = $output['cleaned_content'];
+            }
+            $assistant->forceFill($updates)->save();
         });
     }
 

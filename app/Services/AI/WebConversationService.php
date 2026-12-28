@@ -102,9 +102,16 @@ class WebConversationService
 
             $assistant = $this->agent->respondToMessage($conversation->fresh(), $requestMessage);
             $output = $this->toolOutput($requestMessage, $assistant);
-            $assistant->forceFill([
-                'metadata' => array_merge($assistant->metadata ?? [], $output),
-            ])->save();
+            $updates = [
+                'metadata' => array_merge($assistant->metadata ?? [], [
+                    'products' => $output['products'],
+                    'actions' => $output['actions'],
+                ]),
+            ];
+            if ($output['cleaned_content'] !== null) {
+                $updates['content'] = $output['cleaned_content'];
+            }
+            $assistant->forceFill($updates)->save();
 
             return ['message' => $assistant->fresh(), 'replayed' => false];
         } finally {
@@ -283,10 +290,10 @@ class WebConversationService
         }, 3);
     }
 
-    /** @return array{products: array<int, mixed>, actions: array<int, array<string, mixed>>} */
+    /** @return array{products: array<int, mixed>, actions: array<int, array<string, mixed>>, cleaned_content: ?string} */
     public function toolOutput(ConversationMessage $request, ConversationMessage $assistant): array
     {
-        $products = collect();
+        $candidates = collect();
         $actions = collect();
         $toolMessages = ConversationMessage::query()
             ->where('conversation_id', $request->conversation_id)
@@ -298,11 +305,11 @@ class WebConversationService
             $result = is_array($entry['result'] ?? null) ? $entry['result'] : [];
             $name = $entry['name'] ?? null;
             if (is_array($result['products'] ?? null)) {
-                $products->push(...$result['products']);
+                $candidates->push(...$result['products']);
             } elseif (in_array($name, ['search_products', 'get_alternative_products'], true) && array_is_list($result)) {
-                $products->push(...$result);
+                $candidates->push(...$result);
             } elseif ($name === 'get_product_details' && isset($result['id'])) {
-                $products->push($result);
+                $candidates->push($result);
             }
 
             $action = match ($name) {
@@ -313,7 +320,14 @@ class WebConversationService
                     ? ['type' => 'open_checkout', 'url' => $result['checkout_url']]
                     : null,
                 'check_order_status' => isset($result['id'])
-                    ? ['type' => 'open_order_tracking', 'order_id' => $result['id']]
+                    ? ['type' => 'open_order_tracking', 'order_id' => $result['id'], 'order_number' => $result['number'] ?? null]
+                    : null,
+                'escalate_to_admin' => ($result['escalated'] ?? false) === true && isset($result['ticket_id'])
+                    ? [
+                        'type' => 'ticket_created',
+                        'ticket_id' => $result['ticket_id'],
+                        'ticket_number' => $result['ticket_number'] ?? null,
+                    ]
                     : null,
                 default => null,
             };
@@ -322,10 +336,62 @@ class WebConversationService
             }
         }
 
+        $uniqueCandidates = $candidates
+            ->filter(fn (mixed $product): bool => is_array($product) && isset($product['id']))
+            ->unique('id')
+            ->values();
+
+        $rawContent = (string) ($assistant->content ?? '');
+        $cleanedContent = null;
+        $selectedProducts = collect();
+
+        if (preg_match('/\[\[PRODUCT_IDS:\s*([^\]]*)\]\]/i', $rawContent, $matches)) {
+            $stripped = trim((string) preg_replace('/\s*\[\[PRODUCT_IDS:\s*[^\]]*\]\]\s*/i', "\n", $rawContent));
+            $cleanedContent = $stripped !== '' ? $stripped : $rawContent;
+
+            $markerValue = trim((string) ($matches[1] ?? ''));
+            if ($markerValue !== '' && strcasecmp($markerValue, 'none') !== 0) {
+                $candidateById = $uniqueCandidates->keyBy(fn (array $p): string => (string) $p['id']);
+                $pickedIds = preg_split('/[\s,]+/', $markerValue, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+                $seen = [];
+                foreach ($pickedIds as $pid) {
+                    $pid = trim($pid);
+                    if (! ctype_digit($pid) || isset($seen[$pid]) || ! $candidateById->has($pid)) {
+                        continue;
+                    }
+                    $seen[$pid] = true;
+                    $selectedProducts->push($candidateById->get($pid));
+                    if ($selectedProducts->count() >= 5) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            // Fallback when a model omits the [[PRODUCT_IDS:...]] marker.
+            $lowerContent = mb_strtolower($rawContent);
+            $matchedByName = $uniqueCandidates->filter(function (array $p) use ($lowerContent): bool {
+                $name = mb_strtolower(trim((string) ($p['name'] ?? '')));
+
+                return $name !== '' && str_contains($lowerContent, $name);
+            })->values();
+
+            if ($matchedByName->isNotEmpty()) {
+                $selectedProducts = $matchedByName->take(5);
+            } elseif (
+                $uniqueCandidates->count() > 1
+                && str_ends_with(trim($rawContent), '?')
+                && ! preg_match('/₦|NGN|\bN\s?\d/i', $rawContent)
+            ) {
+                $selectedProducts = collect();
+            } else {
+                $selectedProducts = $uniqueCandidates->take(3);
+            }
+        }
+
         return [
-            'products' => $products->filter(fn (mixed $product): bool => is_array($product) && isset($product['id']))
-                ->unique('id')->values()->all(),
+            'products' => $selectedProducts->values()->all(),
             'actions' => $actions->values()->all(),
+            'cleaned_content' => $cleanedContent,
         ];
     }
 

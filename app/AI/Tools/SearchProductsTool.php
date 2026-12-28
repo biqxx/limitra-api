@@ -4,9 +4,14 @@ namespace App\AI\Tools;
 
 use App\AI\Contracts\Tool;
 use App\AI\Data\ToolContext;
+use App\Models\Analytics\CartEvent;
+use App\Models\Cart\CartItem;
+use App\Models\Cart\Favorite;
+use App\Models\Order\OrderItem;
 use App\Models\Product\Product;
 use App\Services\Catalog\ProductSearchService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Str;
 
 class SearchProductsTool implements Tool
 {
@@ -26,13 +31,13 @@ class SearchProductsTool implements Tool
     {
         return [
             'name' => $this->getName(),
-            'description' => 'Search active store products using keywords, category, brand, price or price range, specifications (e.g. RAM, battery, material), or variants (e.g. color, size, storage).',
+            'description' => 'Unified smart product search returning up to 25 best-matching active products ranked by fuzzy/full-text relevance (name, description, brand, SKU, category, subcategory, specs, variants) blended with sales, cart/favourite popularity, and the user\'s personal history. Call once, review the 25 candidates carefully, and recommend the best 3 (maximum 5) to the customer.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
-                    'query' => ['type' => 'string', 'description' => 'Keyword(s) matching product name, brand, description, category, specifications, or variants'],
-                    'category' => ['type' => 'string', 'description' => 'Category or subcategory name or slug (e.g. "smartphones", "fashion")'],
-                    'brand' => ['type' => 'string', 'description' => 'Brand name (e.g. "Apple", "Samsung", "Nike")'],
+                    'query' => ['type' => 'string', 'description' => 'Keyword(s) matching product name, description, brand, SKU, category, specifications, or variants. Fuzzy matching handles typos and partial names.'],
+                    'category' => ['type' => 'string', 'description' => 'Category or subcategory name or slug (e.g. "smartphones", "fashion", "wigs")'],
+                    'brand' => ['type' => 'string', 'description' => 'Brand name (e.g. "Apple", "Samsung", "JBL", "Nike")'],
                     'min_price' => ['type' => 'number', 'description' => 'Minimum price in NGN'],
                     'max_price' => ['type' => 'number', 'description' => 'Maximum price in NGN'],
                     'specification' => ['type' => 'string', 'description' => 'Specification name or value (e.g. "256GB", "OLED", "cotton", "5000mAh")'],
@@ -41,9 +46,9 @@ class SearchProductsTool implements Tool
                     'sort' => [
                         'type' => 'string',
                         'enum' => ['relevance', 'price_asc', 'price_desc', 'rating', 'newest'],
-                        'description' => 'Sort order for results',
+                        'description' => 'Sort order for results (default "relevance" blends fuzzy match with popularity and user history)',
                     ],
-                    'limit' => ['type' => 'integer', 'description' => 'Maximum number of results to return (1-15, default 8)'],
+                    'limit' => ['type' => 'integer', 'description' => 'Maximum number of candidates to return for review (1-25, default 25)'],
                 ],
                 'required' => [],
             ],
@@ -56,7 +61,7 @@ class SearchProductsTool implements Tool
             ? (bool) $arguments['in_stock_only']
             : true;
 
-        $limit = min(max((int) ($arguments['limit'] ?? 8), 1), 15);
+        $limit = min(max((int) ($arguments['limit'] ?? 25), 1), 25);
         $sort = (string) ($arguments['sort'] ?? 'relevance');
 
         $query = Product::query()
@@ -163,28 +168,122 @@ class SearchProductsTool implements Tool
             });
         }
 
-        match ($sort) {
-            'price_asc' => $query->orderBy('price'),
-            'price_desc' => $query->orderByDesc('price'),
-            'rating' => $query->orderByDesc('average_rating')->orderByDesc('review_count'),
-            'newest' => $query->latest('id'),
-            default => (function () use ($query, $rawQuery): void {
-                if ($rawQuery !== '') {
-                    $this->search->applyProductRelevanceOrder($query, $rawQuery, includeAdminFields: false);
-                }
+        $columns = [
+            'id', 'name', 'slug', 'brand', 'description', 'price', 'compare_at_price',
+            'discount_starts_at', 'discount_ends_at', 'is_featured', 'is_bestseller',
+            'stock', 'average_rating', 'review_count', 'category_id', 'subcategory_id', 'images',
+        ];
 
-                $query->orderByDesc('is_featured')
-                    ->orderByDesc('is_bestseller')
-                    ->orderByDesc('average_rating')
-                    ->latest('id');
-            })(),
-        };
+        $isExplicitSort = in_array($sort, ['price_asc', 'price_desc', 'rating', 'newest'], true);
 
-        $products = $query->limit($limit)->get([
-            'id', 'name', 'slug', 'brand', 'price', 'compare_at_price',
-            'discount_starts_at', 'discount_ends_at',
-            'stock', 'average_rating', 'category_id', 'subcategory_id', 'images',
-        ]);
+        if ($isExplicitSort) {
+            match ($sort) {
+                'price_asc' => $query->orderBy('price'),
+                'price_desc' => $query->orderByDesc('price'),
+                'rating' => $query->orderByDesc('average_rating')->orderByDesc('review_count'),
+                'newest' => $query->latest('id'),
+            };
+            $candidates = $query->limit($limit)->get($columns);
+        } else {
+            if ($rawQuery !== '') {
+                $this->search->applyProductRelevanceOrder($query, $rawQuery, includeAdminFields: false);
+            }
+
+            $query->orderByDesc('is_featured')
+                ->orderByDesc('is_bestseller')
+                ->orderByDesc('average_rating')
+                ->latest('id');
+
+            $candidates = $query->limit(100)->get($columns);
+        }
+
+        if ($candidates->isEmpty()) {
+            return [];
+        }
+
+        $candidateIds = $candidates->pluck('id')->all();
+
+        // Compute popularity and personalization signals in bulk.
+        $soldMap = OrderItem::selectRaw('product_id, COUNT(*) as cnt')
+            ->whereIn('product_id', $candidateIds)
+            ->groupBy('product_id')
+            ->pluck('cnt', 'product_id')
+            ->toArray();
+
+        $cartMap = CartEvent::selectRaw('product_id, COUNT(*) as cnt')
+            ->where('event_type', 'add')
+            ->whereIn('product_id', $candidateIds)
+            ->groupBy('product_id')
+            ->pluck('cnt', 'product_id')
+            ->toArray();
+
+        $favMap = Favorite::selectRaw('product_id, COUNT(*) as cnt')
+            ->whereIn('product_id', $candidateIds)
+            ->groupBy('product_id')
+            ->pluck('cnt', 'product_id')
+            ->toArray();
+
+        $historyLookup = [];
+        if ($context->userId !== null) {
+            $recentOrdered = OrderItem::whereHas('order', fn ($q) => $q->where('user_id', $context->userId))
+                ->whereIn('product_id', $candidateIds)
+                ->orderByDesc('created_at')
+                ->limit(25)
+                ->pluck('product_id')
+                ->toArray();
+
+            $recentFavoured = Favorite::where('user_id', $context->userId)
+                ->whereIn('product_id', $candidateIds)
+                ->orderByDesc('created_at')
+                ->limit(25)
+                ->pluck('product_id')
+                ->toArray();
+
+            $recentCarted = CartItem::whereHas('cart', fn ($q) => $q->where('user_id', $context->userId))
+                ->whereIn('product_id', $candidateIds)
+                ->orderByDesc('created_at')
+                ->limit(25)
+                ->pluck('product_id')
+                ->toArray();
+
+            foreach (array_unique(array_merge($recentOrdered, $recentFavoured, $recentCarted)) as $hid) {
+                $historyLookup[(int) $hid] = true;
+            }
+        }
+
+        if (! $isExplicitSort) {
+            $totalCandidates = $candidates->count();
+            $scored = $candidates->values()->map(function (Product $p, int $idx) use (
+                $totalCandidates,
+                $soldMap,
+                $cartMap,
+                $favMap,
+                $historyLookup,
+            ): array {
+                // Higher relevance rank from SQL gets a strong baseline so fuzzy/exact matches stay on top.
+                $relevanceBoost = ($totalCandidates - $idx) * 2.0;
+                $historyBoost = isset($historyLookup[$p->id]) ? 20.0 : 0.0;
+                $orderBoost = min(25.0, (float) ($soldMap[$p->id] ?? 0) * 5.0);
+                $favBoost = min(10.0, (float) ($favMap[$p->id] ?? 0) * 2.0);
+                $cartBoost = min(8.0, (float) ($cartMap[$p->id] ?? 0) * 1.0);
+                $metaBoost = ($p->is_featured ? 6.0 : 0.0)
+                    + ($p->is_bestseller ? 6.0 : 0.0)
+                    + ((float) $p->average_rating * 1.5);
+
+                return [
+                    'product' => $p,
+                    'score' => $relevanceBoost + $historyBoost + $orderBoost + $favBoost + $cartBoost + $metaBoost,
+                ];
+            });
+
+            $products = $scored
+                ->sortByDesc('score')
+                ->take($limit)
+                ->pluck('product')
+                ->values();
+        } else {
+            $products = $candidates->take($limit)->values();
+        }
 
         return $products->map(fn (Product $p): array => [
             'id' => $p->id,
@@ -193,11 +292,14 @@ class SearchProductsTool implements Tool
             'brand' => $p->brand,
             'price' => (float) $p->effectivePrice(),
             'compare_at_price' => $p->effectiveCompareAtPrice() !== null ? (float) $p->effectiveCompareAtPrice() : null,
+            'discount_percentage' => $p->discountPercentage(),
             'stock' => (int) $p->stock,
             'average_rating' => (float) $p->average_rating,
+            'review_count' => (int) ($p->review_count ?? 0),
             'category' => $p->category?->name,
             'subcategory' => $p->subcategory?->name,
             'image_url' => $this->primaryImageUrl($p),
+            'description_excerpt' => $this->descriptionExcerpt($p->description),
             'specifications' => $p->specifications->take(6)->map(fn ($s): array => [
                 'name' => $s->name,
                 'value' => $s->value,
@@ -210,7 +312,24 @@ class SearchProductsTool implements Tool
                 'compare_at_price' => $v->effectiveCompareAtPrice($p) !== null ? (float) $v->effectiveCompareAtPrice($p) : null,
                 'stock' => (int) $v->stock,
             ])->values()->all(),
+            'signals' => [
+                'order_count' => (int) ($soldMap[$p->id] ?? 0),
+                'cart_count' => (int) ($cartMap[$p->id] ?? 0),
+                'favourite_count' => (int) ($favMap[$p->id] ?? 0),
+                'in_user_history' => isset($historyLookup[$p->id]),
+            ],
         ])->all();
+    }
+
+    private function descriptionExcerpt(?string $description): ?string
+    {
+        if (! is_string($description) || trim($description) === '') {
+            return null;
+        }
+
+        $clean = trim((string) preg_replace('/\s+/u', ' ', strip_tags($description)));
+
+        return $clean === '' ? null : Str::limit($clean, 220);
     }
 
     private function likeOperator(Builder $query): string

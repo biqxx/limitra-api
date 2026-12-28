@@ -39,8 +39,25 @@ class StorefrontContentTest extends TestCase
 
         $this->getJson('/api/v1/home')
             ->assertOk()
+            ->assertHeader('Cache-Control', 'max-age=60, public, stale-while-revalidate=300')
             ->assertJsonPath('success', true)
-            ->assertJsonStructure(['data' => ['categories', 'featured_products', 'promotions', 'featured_videos']]);
+            ->assertJsonStructure([
+                'data' => [
+                    'categories',
+                    'full_categories',
+                    'featured_products',
+                    'flash_deals',
+                    'trending_products',
+                    'new_arrivals',
+                    'promotions',
+                    'featured_videos',
+                    'hero_slides',
+                    'home_cards',
+                    'deals_offers',
+                    'microstores',
+                    'celebrity_stores',
+                ],
+            ]);
     }
 
     public function test_admin_content_page_lifecycle_and_publish(): void

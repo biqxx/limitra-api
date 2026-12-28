@@ -129,7 +129,13 @@ class ProductController extends BaseController
             ];
         }, $cacheTtl);
 
-        return $this->success($data);
+        $response = $this->success($data);
+
+        if (! $request->user('api')) {
+            $response->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+        }
+
+        return $response;
     }
 
     #[OA\Post(
@@ -289,7 +295,13 @@ class ProductController extends BaseController
             $data['id'],
         ));
 
-        return $this->success($data);
+        $response = $this->success($data);
+
+        if (! $request->user('api')) {
+            $response->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+        }
+
+        return $response;
     }
 
     #[OA\Patch(

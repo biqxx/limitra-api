@@ -3,7 +3,10 @@
 namespace App\Providers;
 
 use App\Listeners\InvalidateNotificationUnreadCount;
+use App\Models\Content\ContentEntry;
+use App\Models\Content\Video;
 use App\Models\Image;
+use App\Models\Microstore\Microstore;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
 use App\Models\Product\ProductSpecification;
@@ -40,6 +43,9 @@ class AppServiceProvider extends ServiceProvider
         ProductSpecification::observe(CatalogCacheObserver::class);
         Category::observe(CatalogCacheObserver::class);
         Image::observe(CatalogCacheObserver::class);
+        Microstore::observe(CatalogCacheObserver::class);
+        Video::observe(CatalogCacheObserver::class);
+        ContentEntry::observe(CatalogCacheObserver::class);
         User::observe(UserRoleObserver::class);
 
         // Named rate limiters for authentication security

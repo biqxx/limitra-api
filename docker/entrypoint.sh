@@ -24,8 +24,12 @@ fi
 
 if [ "${APP_ENV:-production}" = "production" ]; then
     php artisan config:cache
+    php artisan route:cache
+    php artisan event:cache
 else
     php artisan config:clear
+    php artisan route:clear
+    php artisan event:clear
 fi
 
 if [ "${ENABLE_SWAGGER_DOCS:-false}" = "true" ]; then

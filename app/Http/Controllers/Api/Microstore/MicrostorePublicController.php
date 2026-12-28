@@ -8,6 +8,7 @@ use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreEvent;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -34,46 +35,68 @@ class MicrostorePublicController extends BaseController
             'search' => ['nullable', 'string', 'max:100'],
         ]);
 
-        $query = Microstore::query()
-            ->with('user:id,username,email')
-            ->when($storeType, fn ($q) => $q->where('type', $storeType))
-            ->where('status', 'active')
-            ->where('moderation_status', 'approved');
-
-        match ($filters['sort'] ?? 'latest') {
-            'popular' => $query->orderByDesc('views_count'),
-            'name' => $query->orderByRaw('LOWER(name) ASC'),
-            default => null,
-        };
-        $query->latest('id');
-
-        if ($request->boolean('featured')) {
-            $query->where('is_featured', true);
-        }
-
-        if ($request->filled('search')) {
-            $search = mb_strtolower(trim($filters['search']));
-            $query->where(function ($q) use ($search): void {
-                $q->whereRaw('LOWER(name) LIKE ?', ["%{$search}%"])
-                    ->orWhereRaw('LOWER(tagline) LIKE ?', ["%{$search}%"])
-                    ->orWhereRaw('LOWER(bio) LIKE ?', ["%{$search}%"]);
-            });
-        }
-
         $perPage = min(max($request->integer('per_page', 16), 1), 50);
-        $paginator = $query->paginate($perPage);
+        $hasSearch = $request->filled('search');
 
-        return $this->success([
-            'items' => $paginator->items(),
-            'pagination' => [
-                'current_page' => $paginator->currentPage(),
-                'per_page' => $paginator->perPage(),
-                'total' => $paginator->total(),
-                'last_page' => $paginator->lastPage(),
-                'from' => $paginator->firstItem(),
-                'to' => $paginator->lastItem(),
-            ],
-        ]);
+        $resolver = function () use ($request, $storeType, $filters, $perPage, $hasSearch): array {
+            $query = Microstore::query()
+                ->with('user:id,username,email')
+                ->when($storeType, fn ($q) => $q->where('type', $storeType))
+                ->where('status', 'active')
+                ->where('moderation_status', 'approved');
+
+            match ($filters['sort'] ?? 'latest') {
+                'popular' => $query->orderByDesc('views_count'),
+                'name' => $query->orderByRaw('LOWER(name) ASC'),
+                default => null,
+            };
+            $query->latest('id');
+
+            if ($request->boolean('featured')) {
+                $query->where('is_featured', true);
+            }
+
+            if ($hasSearch) {
+                $search = mb_strtolower(trim($filters['search']));
+                $query->where(function ($q) use ($search): void {
+                    $q->whereRaw('LOWER(name) LIKE ?', ["%{$search}%"])
+                        ->orWhereRaw('LOWER(tagline) LIKE ?', ["%{$search}%"])
+                        ->orWhereRaw('LOWER(bio) LIKE ?', ["%{$search}%"]);
+                });
+            }
+
+            $paginator = $query->paginate($perPage);
+
+            return json_decode(json_encode([
+                'items' => $paginator->items(),
+                'pagination' => [
+                    'current_page' => $paginator->currentPage(),
+                    'per_page' => $paginator->perPage(),
+                    'total' => $paginator->total(),
+                    'last_page' => $paginator->lastPage(),
+                    'from' => $paginator->firstItem(),
+                    'to' => $paginator->lastItem(),
+                ],
+            ], JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+        };
+
+        if ($hasSearch) {
+            return $this->success($resolver());
+        }
+
+        $version = (string) Cache::get('storefront:home:version', '1');
+        $keyParams = [
+            'type' => $storeType,
+            'sort' => $filters['sort'] ?? 'latest',
+            'featured' => $request->boolean('featured'),
+            'per_page' => $perPage,
+            'page' => max(1, $request->integer('page', 1)),
+        ];
+        $cacheKey = "storefront:microstores:v{$version}:".hash('xxh128', json_encode($keyParams, JSON_THROW_ON_ERROR));
+        $payload = Cache::remember($cacheKey, 600, $resolver);
+
+        return $this->success($payload)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     public function show(string $slug, Request $request): JsonResponse

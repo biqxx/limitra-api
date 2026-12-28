@@ -52,6 +52,7 @@ WORKDIR /var/www/html
 
 COPY --from=vendor --chown=www-data:www-data /app .
 COPY docker/php.ini /usr/local/etc/php/conf.d/limitra.ini
+COPY docker/php-fpm-www.conf /usr/local/etc/php-fpm.d/zz-limitra.conf
 COPY docker/entrypoint.sh /usr/local/bin/limitra-entrypoint
 
 RUN chmod +x /usr/local/bin/limitra-entrypoint \

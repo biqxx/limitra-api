@@ -10,6 +10,7 @@ use App\Http\Requests\Auth\ResetPasswordRequest;
 use App\Http\Requests\Auth\SignupRequest;
 use App\Http\Requests\Auth\VerifyEmailRequest;
 use App\Http\Resources\UserResource;
+use App\Models\Microstore\Microstore;
 use App\Models\User;
 use App\Models\User\AuthSession;
 use App\Models\User\Profile;
@@ -20,6 +21,7 @@ use App\Services\AffiliateService;
 use App\Services\Auth\AuthSessionManager;
 use App\Services\Auth\PasswordResetService;
 use App\Services\Auth\UserStatusService;
+use App\Services\Notification\NotificationUnreadCount;
 use App\Services\Referral\CustomerReferralService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -420,11 +422,21 @@ class AuthController extends BaseController
             new OA\Response(response: 401, description: 'Unauthenticated', content: new OA\JsonContent(ref: '#/components/schemas/ErrorResponse')),
         ]
     )]
-    public function me(): JsonResponse
+    public function me(Request $request): JsonResponse
     {
-        return $this->success(
-            new UserResource(auth('api')->user()->load('profile', 'roles.permissions'))
-        );
+        /** @var User $user */
+        $user = auth('api')->user()->load('profile', 'roles.permissions');
+        $storeTypes = Microstore::query()
+            ->where('user_id', $user->id)
+            ->pluck('type')
+            ->all();
+
+        $payload = (new UserResource($user))->resolve($request);
+        $payload['has_microstore'] = in_array('microstore', $storeTypes, true);
+        $payload['has_celebrity_store'] = in_array('celebrity', $storeTypes, true);
+        $payload['unread_notifications_count'] = app(NotificationUnreadCount::class)->get($user);
+
+        return $this->success($payload);
     }
 
     /**

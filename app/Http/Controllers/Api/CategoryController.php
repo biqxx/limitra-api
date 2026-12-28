@@ -46,7 +46,8 @@ class CategoryController extends BaseController
             return CategoryResource::collection($categories)->resolve($request);
         });
 
-        return $this->success($data);
+        return $this->success($data)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /** Public. GET /categories/{category}/subcategories */
@@ -81,7 +82,8 @@ class CategoryController extends BaseController
             return CategoryResource::collection($subcategories)->resolve($request);
         });
 
-        return $this->success($data);
+        return $this->success($data)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /** Admin only. POST /categories */
@@ -157,7 +159,8 @@ class CategoryController extends BaseController
             return (new CategoryResource($model))->resolve($request);
         });
 
-        return $this->success($data);
+        return $this->success($data)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /** Admin only. PATCH /categories/{category} */

@@ -19,6 +19,7 @@ class PublicSettingController extends BaseController
     )]
     public function index(BusinessSettingsService $settings): JsonResponse
     {
-        return $this->success($settings->publicSettings());
+        return $this->success($settings->publicSettings())
+            ->header('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     }
 }

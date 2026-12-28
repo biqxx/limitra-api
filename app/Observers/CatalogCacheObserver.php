@@ -2,7 +2,11 @@
 
 namespace App\Observers;
 
+use App\Http\Controllers\Api\Content\ContentController;
+use App\Models\Content\ContentEntry;
+use App\Models\Content\Video;
 use App\Models\Image;
+use App\Models\Microstore\Microstore;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
 use App\Models\Product\ProductSpecification;
@@ -39,6 +43,12 @@ class CatalogCacheObserver
 
         if ($model instanceof Category) {
             $this->cache->invalidateCategories();
+
+            return;
+        }
+
+        if ($model instanceof Microstore || $model instanceof Video || $model instanceof ContentEntry) {
+            ContentController::invalidateHomeCache();
 
             return;
         }

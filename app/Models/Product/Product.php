@@ -4,6 +4,7 @@ namespace App\Models\Product;
 
 use App\Models\Cart\CartItem;
 use App\Models\Cart\Favorite;
+use App\Models\Commission\ProductCommissionOverride;
 use App\Models\Image;
 use App\Models\Order\OrderItem;
 use App\Models\User;
@@ -249,6 +250,11 @@ class Product extends Model
     public function inventoryAdjustments(): HasMany
     {
         return $this->hasMany(InventoryAdjustment::class)->orderByDesc('id');
+    }
+
+    public function commissionOverrides(): HasMany
+    {
+        return $this->hasMany(ProductCommissionOverride::class);
     }
 
     public function resolveRouteBindingQuery($query, $value, $field = null)

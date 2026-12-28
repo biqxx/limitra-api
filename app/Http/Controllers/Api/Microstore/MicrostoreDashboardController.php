@@ -3,12 +3,16 @@
 namespace App\Http\Controllers\Api\Microstore;
 
 use App\Http\Controllers\Api\BaseController;
+use App\Models\Commission\CommissionChannelConfig;
+use App\Models\Commission\CommissionTierAdjustment;
+use App\Models\Commission\StoreCommission;
 use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreProduct;
 use App\Models\Microstore\MicrostoreWithdrawal;
 use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
 use App\Models\Product\Review;
+use App\Services\Commission\CommissionResolutionService;
 use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Settings\BusinessSettingsService;
 use Illuminate\Database\Eloquent\Builder;
@@ -23,6 +27,7 @@ class MicrostoreDashboardController extends BaseController
     public function __construct(
         private readonly BusinessSettingsService $settings,
         private readonly MicrostoreAttributionService $attribution,
+        private readonly CommissionResolutionService $commissionRules,
     ) {}
 
     /**
@@ -124,11 +129,14 @@ class MicrostoreDashboardController extends BaseController
         $microstore = $this->ownedStoreOrFail($request);
 
         $curated = MicrostoreProduct::query()
-            ->with(['product.productImages', 'product.variants'])
+            ->with(['product.productImages', 'product.variants', 'product.commissionOverrides'])
             ->where('microstore_id', $microstore->id)
             ->orderByDesc('is_pinned')
             ->orderBy('sort_order')
             ->get();
+
+        $channel = CommissionChannelConfig::channelForMicrostoreType($microstore->type);
+        $rulesContext = $this->commissionRules->requestContext($request);
 
         $summary = [
             'total_items' => $curated->count(),
@@ -137,7 +145,7 @@ class MicrostoreDashboardController extends BaseController
             'out_of_stock' => 0,
         ];
 
-        $items = $curated->map(function (MicrostoreProduct $entry) use (&$summary): array {
+        $items = $curated->map(function (MicrostoreProduct $entry) use (&$summary, $channel, $rulesContext): array {
             $product = $entry->product;
             $stock = (int) ($product?->stock ?? 0);
             $threshold = (int) ($product?->low_stock_threshold ?? 5);
@@ -154,13 +162,18 @@ class MicrostoreDashboardController extends BaseController
 
             $image = $product?->productImages?->first()?->path
                 ?? (is_array($product?->images) ? ($product->images[0] ?? null) : null);
+            $price = (float) ($product?->effectivePrice() ?? $product?->price ?? 0);
+            $rate = $this->commissionRules->resolveBaseRate($channel, $product, $rulesContext);
 
             return [
                 'product_id' => $entry->product_id,
                 'name' => $entry->custom_title ?: $product?->name,
                 'sku' => $product?->sku,
                 'image' => $image,
-                'price' => (float) ($product?->effectivePrice() ?? $product?->price ?? 0),
+                'price' => $price,
+                'commission_rate' => $rate['is_active'] ? $rate['rate_percent'] : 0.0,
+                'rate_source' => $rate['source'],
+                'estimated_commission' => $rate['is_active'] ? round($price * $rate['rate_percent'] / 100, 2) : 0.0,
                 'stock' => $stock,
                 'low_stock_threshold' => $threshold,
                 'in_stock' => ! $outOfStock,
@@ -290,29 +303,84 @@ class MicrostoreDashboardController extends BaseController
     public function earnings(Request $request): JsonResponse
     {
         $microstore = $this->ownedStoreOrFail($request);
+        $channel = CommissionChannelConfig::channelForMicrostoreType($microstore->type);
         $summary = $this->computeEarningsSummary($microstore);
+        $lineRefunds = $this->attribution->processedLineRefunds()->pluck('amount', 'order_item_id');
 
-        $recentOrders = $this->storeOrders($microstore)->latest('id')
-            ->limit(25)
+        $orders = $this->storeOrders($microstore)->latest('id')->limit(25)->get();
+        $commissionsByOrder = StoreCommission::query()
+            ->where('microstore_id', $microstore->id)
+            ->whereIn('order_id', $orders->pluck('id')->all())
             ->get()
-            ->map(function (Order $order) use ($summary): array {
+            ->groupBy('order_id');
+
+        $recentOrders = $orders->map(function (Order $order) use ($summary, $commissionsByOrder, $lineRefunds): array {
+            $orderCommissions = $commissionsByOrder->get($order->id, collect());
+            if ($orderCommissions->isNotEmpty()) {
+                $total = 0.0;
+                $commission = 0.0;
+                $sources = [];
+                foreach ($orderCommissions as $sc) {
+                    if ($sc->status === 'reversed') {
+                        continue;
+                    }
+                    $sale = (float) $sc->sale_amount;
+                    $refunded = (float) ($lineRefunds[$sc->order_item_id] ?? 0);
+                    $ratio = $sale > 0 ? max(0.0, ($sale - $refunded) / $sale) : 0.0;
+                    $total += round(max(0.0, $sale - $refunded), 2);
+                    $commission += round((float) $sc->commission_amount * $ratio, 2);
+                    $sources[] = $sc->rate_source;
+                }
+                $total = round($total, 2);
+                $commission = round($commission, 2);
+                $effectiveRate = $total > 0 ? round(($commission / $total) * 100, 2) : 0.0;
+                $rateSource = count(array_unique($sources)) === 1 ? $sources[0] : (count($sources) > 1 ? 'mixed' : 'global');
+            } else {
                 $total = $this->netStoreSales($order);
                 $commission = round($total * ($summary['commission_rate'] / 100), 2);
+                $effectiveRate = $summary['commission_rate'];
+                $rateSource = 'global';
+            }
 
-                return [
-                    'order_id' => $order->id,
-                    'order_number' => $order->number,
-                    'order_total' => $total,
-                    'commission_amount' => $commission,
-                    'status' => $order->status,
-                    'payment_status' => $order->payment_status,
-                    'earning_status' => $this->isSettled($order) ? 'available' : 'pending',
-                    'created_at' => $order->created_at?->toIso8601String(),
-                ];
-            })->values();
+            return [
+                'order_id' => $order->id,
+                'order_number' => $order->number,
+                'order_total' => $total,
+                'commission_rate' => $effectiveRate,
+                'rate_source' => $rateSource,
+                'commission_amount' => $commission,
+                'status' => $order->status,
+                'payment_status' => $order->payment_status,
+                'earning_status' => $this->isSettled($order) ? 'available' : 'pending',
+                'created_at' => $order->created_at?->toIso8601String(),
+            ];
+        })->values();
+
+        $adjustments = CommissionTierAdjustment::query()
+            ->where('channel', $channel)
+            ->where('microstore_id', $microstore->id)
+            ->where('status', 'applied')
+            ->latest('id')
+            ->limit(25)
+            ->get()
+            ->map(fn (CommissionTierAdjustment $adj): array => [
+                'id' => $adj->id,
+                'commission_month' => $adj->commission_month,
+                'tier_name' => $adj->tier_name,
+                'threshold_ngn' => (float) $adj->threshold_ngn,
+                'delta_basis_points' => (int) $adj->delta_basis_points,
+                'adjustment_amount' => (float) $adj->adjustment_amount,
+                'created_at' => $adj->created_at?->toIso8601String(),
+            ])->values();
+
+        $month = $this->commissionRules->commissionMonthFor();
+        $mtdSales = $this->commissionRules->monthlySalesForStore($microstore, $month);
+        $volumeProgress = $this->commissionRules->resolveTierProgress($channel, $mtdSales, $this->commissionRules->requestContext($request));
 
         return $this->success([
             ...$summary,
+            'monthly_volume_progress' => $volumeProgress,
+            'tier_adjustments' => $adjustments,
             'entries' => $recentOrders,
         ], 'Store earnings retrieved.');
     }
@@ -410,23 +478,63 @@ class MicrostoreDashboardController extends BaseController
         $microstore = $this->ownedStoreOrFail($request);
         $summary = $this->computeEarningsSummary($microstore);
 
-        $credits = $this->storeOrders($microstore)->latest('id')
-            ->limit(50)
+        $channel = CommissionChannelConfig::channelForMicrostoreType($microstore->type);
+        $lineRefunds = $this->attribution->processedLineRefunds()->pluck('amount', 'order_item_id');
+        $orders = $this->storeOrders($microstore)->latest('id')->limit(50)->get();
+        $commissionsByOrder = StoreCommission::query()
+            ->where('microstore_id', $microstore->id)
+            ->whereIn('order_id', $orders->pluck('id')->all())
             ->get()
-            ->map(function (Order $order) use ($summary): array {
-                $total = $this->netStoreSales($order);
+            ->groupBy('order_id');
 
-                return [
-                    'id' => 'ord-'.$order->id,
-                    'type' => 'commission',
-                    'direction' => 'credit',
-                    'reference' => $order->number,
-                    'amount' => round($total * ($summary['commission_rate'] / 100), 2),
-                    'status' => $this->isSettled($order) ? 'settled' : 'pending',
-                    'description' => "Commission from order {$order->number}",
-                    'created_at' => $order->created_at?->toIso8601String(),
-                ];
-            });
+        $credits = $orders->map(function (Order $order) use ($summary, $commissionsByOrder, $lineRefunds): array {
+            $orderCommissions = $commissionsByOrder->get($order->id, collect());
+            if ($orderCommissions->isNotEmpty()) {
+                $amount = 0.0;
+                foreach ($orderCommissions as $sc) {
+                    if ($sc->status === 'reversed') {
+                        continue;
+                    }
+                    $sale = (float) $sc->sale_amount;
+                    $refunded = (float) ($lineRefunds[$sc->order_item_id] ?? 0);
+                    $ratio = $sale > 0 ? max(0.0, ($sale - $refunded) / $sale) : 0.0;
+                    $amount += round((float) $sc->commission_amount * $ratio, 2);
+                }
+                $amount = round($amount, 2);
+            } else {
+                $total = $this->netStoreSales($order);
+                $amount = round($total * ($summary['commission_rate'] / 100), 2);
+            }
+
+            return [
+                'id' => 'ord-'.$order->id,
+                'type' => 'commission',
+                'direction' => 'credit',
+                'reference' => $order->number,
+                'amount' => $amount,
+                'status' => $this->isSettled($order) ? 'settled' : 'pending',
+                'description' => "Commission from order {$order->number}",
+                'created_at' => $order->created_at?->toIso8601String(),
+            ];
+        });
+
+        $adjustments = CommissionTierAdjustment::query()
+            ->where('channel', $channel)
+            ->where('microstore_id', $microstore->id)
+            ->where('status', 'applied')
+            ->latest('id')
+            ->limit(25)
+            ->get()
+            ->map(fn (CommissionTierAdjustment $adj): array => [
+                'id' => 'adj-'.$adj->id,
+                'type' => 'tier_adjustment',
+                'direction' => (float) $adj->adjustment_amount >= 0 ? 'credit' : 'debit',
+                'reference' => $adj->commission_month,
+                'amount' => abs((float) $adj->adjustment_amount),
+                'status' => 'settled',
+                'description' => "Monthly tier adjustment ({$adj->tier_name} · {$adj->commission_month})",
+                'created_at' => $adj->created_at?->toIso8601String(),
+            ]);
 
         $debits = MicrostoreWithdrawal::query()
             ->where('microstore_id', $microstore->id)
@@ -444,7 +552,7 @@ class MicrostoreDashboardController extends BaseController
                 'created_at' => $w->created_at?->toIso8601String(),
             ]);
 
-        $merged = $credits->concat($debits)
+        $merged = $credits->concat($adjustments)->concat($debits)
             ->sortByDesc('created_at')
             ->values();
 
@@ -459,22 +567,75 @@ class MicrostoreDashboardController extends BaseController
      */
     private function computeEarningsSummary(Microstore $microstore): array
     {
-        $defaultRate = $microstore->isCelebrityStore() ? 15.0 : 10.0;
-        $commissionRate = (float) $this->settings->value('microstores.commission_rate', $defaultRate);
+        $channel = CommissionChannelConfig::channelForMicrostoreType($microstore->type);
+        $ctx = $this->commissionRules->buildContext()[$channel] ?? null;
+        $fallbackRate = $ctx
+            ? ($ctx['is_active'] ? (float) $ctx['global_rate_percent'] : 0.0)
+            : ($microstore->isCelebrityStore() ? 15.0 : 10.0);
+
+        $lineRefunds = $this->attribution->processedLineRefunds()->pluck('amount', 'order_item_id');
+        $commissionsByOrder = StoreCommission::query()
+            ->where('microstore_id', $microstore->id)
+            ->get()
+            ->groupBy('order_id');
 
         $grossSales = 0.0;
         $settledEarned = 0.0;
         $pendingEarnings = 0.0;
+        $settledMonths = [];
+
         foreach ($this->storeOrders($microstore)->cursor() as $order) {
-            $sales = $this->netStoreSales($order);
+            $isSettled = $this->isSettled($order);
+            $orderCommissions = $commissionsByOrder->get($order->id, collect());
+
+            if ($orderCommissions->isNotEmpty()) {
+                $sales = 0.0;
+                $commission = 0.0;
+                foreach ($orderCommissions as $sc) {
+                    if ($sc->status === 'reversed') {
+                        continue;
+                    }
+                    $saleAmt = (float) $sc->sale_amount;
+                    $refunded = (float) ($lineRefunds[$sc->order_item_id] ?? 0);
+                    $ratio = $saleAmt > 0 ? max(0.0, ($saleAmt - $refunded) / $saleAmt) : 0.0;
+                    $sales += round(max(0.0, $saleAmt - $refunded), 2);
+                    $commission += round((float) $sc->commission_amount * $ratio, 2);
+                    if ($isSettled && $sc->commission_month) {
+                        $settledMonths[$sc->commission_month] = true;
+                    }
+                }
+                $sales = round($sales, 2);
+                $commission = round($commission, 2);
+            } else {
+                $sales = $this->netStoreSales($order);
+                $commission = round($sales * $fallbackRate / 100, 2);
+            }
+
             $grossSales += $sales;
-            $commission = round($sales * $commissionRate / 100, 2);
-            if ($this->isSettled($order)) {
+            if ($isSettled) {
                 $settledEarned += $commission;
             } else {
                 $pendingEarnings += $commission;
             }
         }
+
+        $adjustments = CommissionTierAdjustment::query()
+            ->where('channel', $channel)
+            ->where('microstore_id', $microstore->id)
+            ->where('status', 'applied')
+            ->get();
+
+        foreach ($adjustments as $adj) {
+            $amt = (float) $adj->adjustment_amount;
+            if (isset($settledMonths[$adj->commission_month])) {
+                $settledEarned += $amt;
+            } else {
+                $pendingEarnings += $amt;
+            }
+        }
+
+        $settledEarned = max(0.0, round($settledEarned, 2));
+        $pendingEarnings = max(0.0, round($pendingEarnings, 2));
         $totalEarned = round($settledEarned + $pendingEarnings, 2);
 
         $withdrawnTotal = (float) MicrostoreWithdrawal::query()
@@ -490,7 +651,8 @@ class MicrostoreDashboardController extends BaseController
         $availableBalance = max(0.0, round($settledEarned - $withdrawnTotal - $pendingWithdrawals, 2));
 
         return [
-            'commission_rate' => $commissionRate,
+            'commission_rate' => $fallbackRate,
+            'channel' => $channel,
             'gross_sales' => round($grossSales, 2),
             'total_earned' => $totalEarned,
             'settled_earnings' => $settledEarned,

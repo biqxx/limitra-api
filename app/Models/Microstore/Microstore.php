@@ -2,6 +2,8 @@
 
 namespace App\Models\Microstore;
 
+use App\Models\Commission\CommissionTierAdjustment;
+use App\Models\Commission\StoreCommission;
 use App\Models\Order\Order;
 use App\Models\Product\Product;
 use App\Models\User;
@@ -131,6 +133,16 @@ class Microstore extends Model
     public function events(): HasMany
     {
         return $this->hasMany(MicrostoreEvent::class);
+    }
+
+    public function commissions(): HasMany
+    {
+        return $this->hasMany(StoreCommission::class);
+    }
+
+    public function commissionAdjustments(): HasMany
+    {
+        return $this->hasMany(CommissionTierAdjustment::class);
     }
 
     /**

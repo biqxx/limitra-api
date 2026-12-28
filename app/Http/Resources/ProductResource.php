@@ -2,6 +2,8 @@
 
 namespace App\Http\Resources;
 
+use App\Models\Commission\CommissionChannelConfig;
+use App\Services\Commission\CommissionResolutionService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -16,6 +18,18 @@ class ProductResource extends JsonResource
         $profitNgn = ($isAdminContext && $costPriceNgn !== null && $sellingPriceNgn > 0)
             ? round($sellingPriceNgn - $costPriceNgn, 2)
             : null;
+        $commissionService = app(CommissionResolutionService::class);
+        $commissionContext = $commissionService->requestContext($request);
+        $affiliateBaseRate = $commissionService->resolveBaseRate(
+            CommissionChannelConfig::CHANNEL_AFFILIATE,
+            $this->resource,
+            $commissionContext,
+        );
+        $affiliateMaxRate = $commissionService->maxPublicRatePercent(
+            CommissionChannelConfig::CHANNEL_AFFILIATE,
+            $this->resource,
+            $commissionContext,
+        );
 
         return [
             'id' => $this->id,
@@ -36,6 +50,12 @@ class ProductResource extends JsonResource
             'currency' => $this->currency,
             'cost_price_ngn' => $this->when($isAdminContext, fn () => $costPriceNgn !== null ? number_format($costPriceNgn, 2, '.', '') : null),
             'profit_ngn' => $this->when($isAdminContext, fn () => $profitNgn !== null ? number_format($profitNgn, 2, '.', '') : null),
+            'affiliate_commission_rate' => $affiliateBaseRate['is_active'] ? $affiliateBaseRate['rate_percent'] : 0.0,
+            'affiliate_commission_max_rate' => $affiliateMaxRate,
+            'commission_overrides' => $this->when(
+                $isAdminContext,
+                fn () => $commissionService->productAdminPayload($this->resource, $commissionContext),
+            ),
             'stock' => $this->stock,
             'low_stock_threshold' => $this->low_stock_threshold,
             'in_stock' => $this->stock > 0,

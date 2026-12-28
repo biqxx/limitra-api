@@ -8,9 +8,11 @@ use App\Models\Affiliate\AffiliateCommission;
 use App\Models\Affiliate\AffiliateLink;
 use App\Models\Affiliate\AffiliatePromoCode;
 use App\Models\Affiliate\AffiliateSale;
+use App\Models\Commission\CommissionChannelConfig;
 use App\Models\Order\Order;
 use App\Models\User;
 use App\Notifications\Affiliate\AffiliateCommissionEarnedNotification;
+use App\Services\Commission\CommissionResolutionService;
 use App\Services\Settings\BusinessSettingsService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -25,7 +27,8 @@ class AffiliateAttributionService
     public function __construct(
         private readonly AffiliateLedgerService $ledgerService,
         private readonly AffiliateTierService $tierService,
-        private readonly BusinessSettingsService $settings
+        private readonly BusinessSettingsService $settings,
+        private readonly CommissionResolutionService $commissionRules,
     ) {}
 
     /**
@@ -252,6 +255,8 @@ class AffiliateAttributionService
                 return;
             }
 
+            $order->loadMissing(['items.product.commissionOverrides']);
+
             /** @var Affiliate $lockedAffiliate */
             $lockedAffiliate = Affiliate::whereKey($affiliate->id)->lockForUpdate()->firstOrFail();
             $totalCommission = 0.0;
@@ -261,6 +266,10 @@ class AffiliateAttributionService
             $netFactor = ($discount > 0 && $subtotal > 0)
                 ? max(0.0, ($subtotal - $discount) / $subtotal)
                 : 1.0;
+
+            $commissionMonth = $this->commissionRules->commissionMonthFor($order->created_at);
+            $rulesContext = $this->commissionRules->buildContext();
+            $runningMonthlySales = $this->commissionRules->monthlySalesForAffiliate($lockedAffiliate, $commissionMonth);
 
             foreach ($order->items as $item) {
                 $grossAmount = (float) $item->price_at_purchase * (int) $item->quantity;
@@ -278,12 +287,24 @@ class AffiliateAttributionService
                     'affiliate_promo_code_id' => $promoCodeId,
                 ]);
 
-                $commissionAmount = round($saleAmount * $lockedAffiliate->commission_rate / 100, 2);
+                $calc = $this->commissionRules->calculateItemCommission(
+                    channel: CommissionChannelConfig::CHANNEL_AFFILIATE,
+                    product: $item->product,
+                    saleAmount: $saleAmount,
+                    priorMonthlySalesNgn: $runningMonthlySales,
+                    context: $rulesContext,
+                );
+                $commissionAmount = (float) $calc['commission_amount'];
+                $runningMonthlySales = round($runningMonthlySales + $saleAmount, 2);
 
-                $commission = AffiliateCommission::create([
+                AffiliateCommission::create([
                     'affiliate_id' => $lockedAffiliate->id,
                     'affiliate_sale_id' => $sale->id,
-                    'commission_percent' => $lockedAffiliate->commission_rate,
+                    'commission_percent' => $calc['effective_rate_percent'],
+                    'base_rate_basis_points' => $calc['base_rate_basis_points'],
+                    'tier_bonus_basis_points' => $calc['tier_bonus_basis_points'],
+                    'rate_source' => $calc['rate_source'],
+                    'commission_month' => $commissionMonth,
                     'commission_amount' => $commissionAmount,
                     'payment_status' => 'pending',
                 ]);
@@ -301,6 +322,14 @@ class AffiliateAttributionService
                     idempotencyKey: "order-commission-{$order->id}"
                 );
             }
+
+            $this->commissionRules->reconcileRetroactiveMonthAdjustment(
+                channel: CommissionChannelConfig::CHANNEL_AFFILIATE,
+                affiliate: $lockedAffiliate,
+                microstore: null,
+                commissionMonth: $commissionMonth,
+                triggerOrder: $order,
+            );
 
             // Mark click as converted if tracking click is known
             if ($clickId) {
@@ -363,6 +392,22 @@ class AffiliateAttributionService
                         referenceType: Order::class,
                         referenceId: $order->id,
                         reason: "Reversal for order {$order->number}: {$reason}"
+                    );
+                }
+
+                $months = $groupedSales
+                    ->map(fn (AffiliateSale $sale): ?string => $sale->commission?->commission_month)
+                    ->filter()
+                    ->unique()
+                    ->values();
+
+                foreach ($months as $month) {
+                    $this->commissionRules->reconcileRetroactiveMonthAdjustment(
+                        channel: CommissionChannelConfig::CHANNEL_AFFILIATE,
+                        affiliate: $lockedAffiliate,
+                        microstore: null,
+                        commissionMonth: (string) $month,
+                        triggerOrder: $order,
                     );
                 }
             }

@@ -9,9 +9,11 @@ use App\Models\Affiliate\AffiliatePayoutMethod;
 use App\Models\Affiliate\AffiliatePromoCode;
 use App\Models\Affiliate\AffiliateResource;
 use App\Models\Commerce\Promotion;
+use App\Models\Commission\CommissionChannelConfig;
 use App\Models\Product\Product;
 use App\Services\Admin\AuditEventService;
 use App\Services\Affiliate\AffiliateLedgerService;
+use App\Services\Commission\CommissionResolutionService;
 use App\Services\Settings\BusinessSettingsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -27,7 +29,8 @@ class AffiliatePortalOperationsController extends BaseController
     public function __construct(
         private readonly AffiliateLedgerService $ledgerService,
         private readonly BusinessSettingsService $businessSettings,
-        private readonly AuditEventService $audits
+        private readonly AuditEventService $audits,
+        private readonly CommissionResolutionService $commissionRules,
     ) {}
 
     private function getAffiliate(Request $request): Affiliate
@@ -461,11 +464,15 @@ class AffiliatePortalOperationsController extends BaseController
 
     public function promotableProducts(Request $request): JsonResponse
     {
-        $affiliate = $this->getAffiliate($request);
-        $rate = (float) $affiliate->commission_rate;
+        $this->getAffiliate($request);
+        $rulesContext = $this->commissionRules->requestContext($request);
+        $globalRate = (float) ($rulesContext[CommissionChannelConfig::CHANNEL_AFFILIATE]['global_rate_percent'] ?? 0);
+        if (! ($rulesContext[CommissionChannelConfig::CHANNEL_AFFILIATE]['is_active'] ?? true)) {
+            $globalRate = 0.0;
+        }
 
         $query = Product::query()
-            ->with('category:id,name,slug')
+            ->with(['category:id,name,slug', 'commissionOverrides'])
             ->where('status', 'active');
 
         if ($request->filled('search')) {
@@ -479,9 +486,12 @@ class AffiliatePortalOperationsController extends BaseController
 
         $paginator = $query->latest('id')->paginate($request->integer('per_page', 20));
 
-        $items = collect($paginator->items())->map(function (Product $product) use ($rate): array {
-            $price = (float) $product->price;
-            $estimatedCommission = round($price * ($rate / 100), 2);
+        $items = collect($paginator->items())->map(function (Product $product) use ($rulesContext): array {
+            $price = (float) $product->effectivePrice();
+            $rate = $this->commissionRules->resolveBaseRate(CommissionChannelConfig::CHANNEL_AFFILIATE, $product, $rulesContext);
+            $effectiveRate = $rate['is_active'] ? $rate['rate_percent'] : 0.0;
+            $maxRate = $this->commissionRules->maxPublicRatePercent(CommissionChannelConfig::CHANNEL_AFFILIATE, $product, $rulesContext);
+            $estimatedCommission = round($price * ($effectiveRate / 100), 2);
 
             return [
                 'id' => $product->id,
@@ -489,13 +499,15 @@ class AffiliatePortalOperationsController extends BaseController
                 'slug' => $product->slug,
                 'category' => $product->category?->name,
                 'price' => $price,
-                'commission_rate' => $rate,
+                'commission_rate' => $effectiveRate,
+                'max_rate_percent' => $maxRate,
+                'rate_source' => $rate['source'],
                 'estimated_commission' => $estimatedCommission,
             ];
         });
 
         return $this->success([
-            'commission_rate' => $rate,
+            'commission_rate' => $globalRate,
             'items' => $items,
             'pagination' => [
                 'current_page' => $paginator->currentPage(),

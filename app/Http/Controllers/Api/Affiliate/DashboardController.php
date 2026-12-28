@@ -7,7 +7,9 @@ use App\Http\Resources\AffiliateCommissionResource;
 use App\Http\Resources\AffiliateReferralResource;
 use App\Http\Resources\AffiliateSaleResource;
 use App\Models\Affiliate\Affiliate;
+use App\Models\Commission\CommissionChannelConfig;
 use App\Services\Affiliate\AffiliateTierService;
+use App\Services\Commission\CommissionResolutionService;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
 use Illuminate\Http\JsonResponse;
@@ -21,7 +23,8 @@ use OpenApi\Attributes as OA;
 class DashboardController extends BaseController
 {
     public function __construct(
-        private readonly AffiliateTierService $tierService
+        private readonly AffiliateTierService $tierService,
+        private readonly CommissionResolutionService $commissionRules,
     ) {}
 
     private function getAffiliate(): Affiliate
@@ -56,6 +59,13 @@ class DashboardController extends BaseController
 
         // Tier progression status
         $tierProgress = $this->tierService->evaluateTier($affiliate);
+        $commissionMonth = $this->commissionRules->commissionMonthFor();
+        $monthlySalesNgn = $this->commissionRules->monthlySalesForAffiliate($affiliate, $commissionMonth);
+        $monthlyVolumeProgress = $this->commissionRules->resolveTierProgress(
+            CommissionChannelConfig::CHANNEL_AFFILIATE,
+            $monthlySalesNgn,
+            $this->commissionRules->requestContext($request),
+        );
 
         // Date-filtered queries
         $salesQuery = $affiliate->sales()
@@ -91,6 +101,7 @@ class DashboardController extends BaseController
             'held_balance' => number_format($affiliate->getAuthoritativeHeldBalance(), 2, '.', ''),
 
             'tier_progress' => $tierProgress,
+            'monthly_volume_progress' => $monthlyVolumeProgress,
 
             'metrics' => [
                 'from_date' => $fromDate,

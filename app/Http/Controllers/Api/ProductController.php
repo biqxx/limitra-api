@@ -10,6 +10,7 @@ use App\Models\Product\ProductVariant;
 use App\Services\Analytics\AnalyticsTrackingService;
 use App\Services\Catalog\CatalogCache;
 use App\Services\Catalog\ProductSearchService;
+use App\Services\Commission\CommissionResolutionService;
 use App\Services\Sourcing\ProductPricingService;
 use App\Services\Sourcing\ProductPublicationGuard;
 use Illuminate\Database\Eloquent\Builder;
@@ -28,6 +29,7 @@ class ProductController extends BaseController
         private readonly ProductPublicationGuard $publicationGuard,
         private readonly ProductPricingService $pricing,
         private readonly ProductSearchService $search,
+        private readonly CommissionResolutionService $commissionRules,
     ) {}
 
     #[OA\Get(
@@ -211,17 +213,28 @@ class ProductController extends BaseController
             'specifications.*.name' => ['required', 'string', 'max:100'],
             'specifications.*.value' => ['required', 'string'],
             'specifications.*.position' => ['nullable', 'integer', 'min:0'],
+            'commission_overrides' => ['nullable', 'array'],
+            'commission_overrides.affiliate' => ['nullable', 'array'],
+            'commission_overrides.affiliate.rate_percent' => ['nullable', 'numeric', 'between:0,100'],
+            'commission_overrides.affiliate.apply_volume_tiers' => ['nullable', 'boolean'],
+            'commission_overrides.microstore' => ['nullable', 'array'],
+            'commission_overrides.microstore.rate_percent' => ['nullable', 'numeric', 'between:0,100'],
+            'commission_overrides.microstore.apply_volume_tiers' => ['nullable', 'boolean'],
+            'commission_overrides.celebrity_store' => ['nullable', 'array'],
+            'commission_overrides.celebrity_store.rate_percent' => ['nullable', 'numeric', 'between:0,100'],
+            'commission_overrides.celebrity_store.apply_volume_tiers' => ['nullable', 'boolean'],
         ]);
 
         $variants = $data['variants'] ?? [];
         $specifications = $data['specifications'] ?? [];
-        unset($data['variants'], $data['specifications']);
+        $commissionOverrides = $data['commission_overrides'] ?? null;
+        unset($data['variants'], $data['specifications'], $data['commission_overrides']);
 
         $data['slug'] = $data['slug'] ?? $this->uniqueSlug($data['name']);
         $data['currency'] = strtoupper($data['currency'] ?? 'NGN');
         $data['created_by'] = auth('api')->id();
 
-        $product = DB::transaction(function () use ($data, $variants, $specifications) {
+        $product = DB::transaction(function () use ($data, $variants, $specifications, $commissionOverrides) {
             $product = Product::create($data);
             $hasProductCompareAt = $product->compare_at_price !== null
                 && (float) $product->compare_at_price > (float) $product->price;
@@ -243,11 +256,15 @@ class ProductController extends BaseController
                 'sort_order' => $specification['position'] ?? 0,
             ], $specifications));
 
+            if (is_array($commissionOverrides)) {
+                $this->commissionRules->syncProductOverrides($product, $commissionOverrides, $data['created_by']);
+            }
+
             return $product;
         });
 
         return $this->success(
-            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications')),
+            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'commissionOverrides')),
             'Product created.',
             201
         );
@@ -268,7 +285,7 @@ class ProductController extends BaseController
     public function show(Request $request, string $product): JsonResponse
     {
         $user = auth('api')->user();
-        $relations = ['category.image', 'subcategory.image', 'productImages', 'variants', 'specifications'];
+        $relations = ['category.image', 'subcategory.image', 'productImages', 'variants', 'specifications', 'commissionOverrides'];
         if ($user?->isAdmin()) {
             $relations[] = 'creator:id,username,email,role';
             $relations[] = 'creator.profile:id,user_id,first_name,middle_name,last_name';
@@ -404,11 +421,23 @@ class ProductController extends BaseController
             'specifications.*.name' => ['required', 'string', 'max:100'],
             'specifications.*.value' => ['required', 'string'],
             'specifications.*.position' => ['nullable', 'integer', 'min:0'],
+            'commission_overrides' => ['sometimes', 'nullable', 'array'],
+            'commission_overrides.affiliate' => ['nullable', 'array'],
+            'commission_overrides.affiliate.rate_percent' => ['nullable', 'numeric', 'between:0,100'],
+            'commission_overrides.affiliate.apply_volume_tiers' => ['nullable', 'boolean'],
+            'commission_overrides.microstore' => ['nullable', 'array'],
+            'commission_overrides.microstore.rate_percent' => ['nullable', 'numeric', 'between:0,100'],
+            'commission_overrides.microstore.apply_volume_tiers' => ['nullable', 'boolean'],
+            'commission_overrides.celebrity_store' => ['nullable', 'array'],
+            'commission_overrides.celebrity_store.rate_percent' => ['nullable', 'numeric', 'between:0,100'],
+            'commission_overrides.celebrity_store.apply_volume_tiers' => ['nullable', 'boolean'],
         ]);
 
         $variants = $data['variants'] ?? null;
         $specifications = $data['specifications'] ?? null;
-        unset($data['variants'], $data['specifications']);
+        $commissionOverrides = $data['commission_overrides'] ?? null;
+        $hasCommissionOverrides = array_key_exists('commission_overrides', $data);
+        unset($data['variants'], $data['specifications'], $data['commission_overrides']);
 
         if (array_key_exists('price', $data)) {
             $this->publicationGuard->assertPriceIsManaged($product, $data['price']);
@@ -428,7 +457,7 @@ class ProductController extends BaseController
         $categoryChanged = (array_key_exists('category_id', $data) && (int) $data['category_id'] !== (int) $product->category_id)
             || (array_key_exists('subcategory_id', $data) && (int) ($data['subcategory_id'] ?? 0) !== (int) ($product->subcategory_id ?? 0));
 
-        DB::transaction(function () use ($product, $data, $variants, $specifications, $categoryChanged, $actor): void {
+        DB::transaction(function () use ($product, $data, $variants, $specifications, $commissionOverrides, $hasCommissionOverrides, $categoryChanged, $actor): void {
             $product->update($data);
 
             if ($categoryChanged) {
@@ -493,10 +522,18 @@ class ProductController extends BaseController
                     'sort_order' => $specification['position'] ?? 0,
                 ], $specifications));
             }
+
+            if ($hasCommissionOverrides && is_array($commissionOverrides)) {
+                $this->commissionRules->syncProductOverrides($product, $commissionOverrides, $actor?->id);
+            }
         });
 
+        if ($hasCommissionOverrides) {
+            $this->catalogCache->invalidateProducts();
+        }
+
         return $this->success(
-            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications')),
+            new ProductResource($product->load('category.image', 'subcategory.image', 'creator', 'productImages', 'variants', 'specifications', 'commissionOverrides')),
             'Product updated.'
         );
     }

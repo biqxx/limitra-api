@@ -27,6 +27,7 @@ class ProductController extends BaseController
         'creator.profile:id,user_id,first_name,middle_name,last_name',
         'productImages',
         'variants',
+        'commissionOverrides',
         'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown',
     ];
 
@@ -38,6 +39,7 @@ class ProductController extends BaseController
         'productImages',
         'variants',
         'specifications',
+        'commissionOverrides',
         'sources.currentPriceQuote',
         'sources.approvedPriceQuote',
     ];

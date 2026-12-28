@@ -255,4 +255,56 @@ class AffiliateLedgerService
             return $entry;
         });
     }
+
+    /**
+     * Record a signed commission adjustment (e.g., retroactive monthly volume tier upgrade or clawback).
+     */
+    public function recordAdjustment(
+        Affiliate $affiliate,
+        float $deltaAmount,
+        string $referenceType,
+        int $referenceId,
+        string $description,
+        string $idempotencyKey,
+        array $metadata = []
+    ): ?AffiliateLedgerEntry {
+        $deltaAmount = round($deltaAmount, 2);
+        if (abs($deltaAmount) < 0.01) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($affiliate, $deltaAmount, $referenceType, $referenceId, $description, $idempotencyKey, $metadata): AffiliateLedgerEntry {
+            $existing = AffiliateLedgerEntry::where('affiliate_id', $affiliate->id)
+                ->where('idempotency_key', $idempotencyKey)
+                ->first();
+
+            if ($existing) {
+                return $existing;
+            }
+
+            /** @var Affiliate $lockedAffiliate */
+            $lockedAffiliate = Affiliate::whereKey($affiliate->id)->lockForUpdate()->firstOrFail();
+            $currentAvailable = $this->calculateAuthoritativeAvailableBalance($lockedAffiliate);
+            $newBalance = round(max(0.0, $currentAvailable + $deltaAmount), 2);
+
+            $entry = AffiliateLedgerEntry::create([
+                'affiliate_id' => $lockedAffiliate->id,
+                'type' => $deltaAmount > 0 ? 'earning' : 'reversal',
+                'amount' => $deltaAmount,
+                'currency' => 'NGN',
+                'balance_after' => $newBalance,
+                'reference_type' => $referenceType,
+                'reference_id' => $referenceId,
+                'idempotency_key' => $idempotencyKey,
+                'description' => $description,
+                'metadata' => $metadata,
+                'created_at' => now(),
+            ]);
+
+            $lockedAffiliate->total_earnings = round(max(0.0, (float) $lockedAffiliate->total_earnings + $deltaAmount), 2);
+            $lockedAffiliate->save();
+
+            return $entry;
+        });
+    }
 }

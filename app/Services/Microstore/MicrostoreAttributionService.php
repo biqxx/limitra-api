@@ -3,11 +3,14 @@
 namespace App\Services\Microstore;
 
 use App\Models\Affiliate\Affiliate;
+use App\Models\Commission\CommissionChannelConfig;
+use App\Models\Commission\StoreCommission;
 use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreEvent;
 use App\Models\Microstore\MicrostoreProduct;
 use App\Models\Order\Order;
 use App\Services\AffiliateService;
+use App\Services\Commission\CommissionResolutionService;
 use App\Services\Settings\BusinessSettingsService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +20,7 @@ class MicrostoreAttributionService
     public function __construct(
         private readonly BusinessSettingsService $settings,
         private readonly AffiliateService $affiliates,
+        private readonly CommissionResolutionService $commissionRules,
     ) {}
 
     /**
@@ -208,13 +212,19 @@ class MicrostoreAttributionService
                 return;
             }
 
-            $matchingItems = $order->items()->where('microstore_id', $lockedStore->id)->get();
+            $matchingItems = $order->items()
+                ->with('product.commissionOverrides')
+                ->where('microstore_id', $lockedStore->id)
+                ->get();
             if ($matchingItems->isEmpty() && ! $order->checkout_quote_id) {
                 $productIds = MicrostoreProduct::query()->where('microstore_id', $lockedStore->id)
                     ->where('created_at', '<=', $order->created_at)->pluck('product_id');
                 $order->items()->whereNull('microstore_id')->whereIn('product_id', $productIds)
                     ->update(['microstore_id' => $lockedStore->id]);
-                $matchingItems = $order->items()->where('microstore_id', $lockedStore->id)->get();
+                $matchingItems = $order->items()
+                    ->with('product.commissionOverrides')
+                    ->where('microstore_id', $lockedStore->id)
+                    ->get();
             }
 
             $attributedRevenue = (float) $matchingItems->sum('line_total');
@@ -223,6 +233,64 @@ class MicrostoreAttributionService
             if ($attributedRevenue <= 0.0) {
                 return;
             }
+
+            $channel = CommissionChannelConfig::channelForMicrostoreType($lockedStore->type);
+            $commissionMonth = $this->commissionRules->commissionMonthFor($order->created_at);
+            $rulesContext = $this->commissionRules->buildContext();
+            $runningMonthlySales = $this->commissionRules->monthlySalesForStore($lockedStore, $commissionMonth);
+            $subtotal = (float) $order->subtotal;
+            $discount = (float) $order->discount_total;
+            $netFactor = ($discount > 0 && $subtotal > 0)
+                ? max(0.0, ($subtotal - $discount) / $subtotal)
+                : 1.0;
+
+            foreach ($matchingItems as $item) {
+                $grossAmount = (float) ($item->line_total ?? ((float) $item->price_at_purchase * (int) $item->quantity));
+                $saleAmount = round(max(0.0, $grossAmount * $netFactor), 2);
+                $calc = $this->commissionRules->calculateItemCommission(
+                    channel: $channel,
+                    product: $item->product,
+                    saleAmount: $saleAmount,
+                    priorMonthlySalesNgn: $runningMonthlySales,
+                    context: $rulesContext,
+                );
+                $runningMonthlySales = round($runningMonthlySales + $saleAmount, 2);
+
+                StoreCommission::query()->firstOrCreate(
+                    [
+                        'microstore_id' => $lockedStore->id,
+                        'order_item_id' => $item->id,
+                    ],
+                    [
+                        'channel' => $channel,
+                        'order_id' => $order->id,
+                        'product_id' => $item->product_id,
+                        'commission_month' => $commissionMonth,
+                        'sale_amount' => $saleAmount,
+                        'base_rate_basis_points' => $calc['base_rate_basis_points'],
+                        'tier_bonus_basis_points' => $calc['tier_bonus_basis_points'],
+                        'effective_rate_basis_points' => $calc['effective_rate_basis_points'],
+                        'rate_source' => $calc['rate_source'],
+                        'commission_amount' => $calc['commission_amount'],
+                        'status' => 'pending',
+                        'metadata' => [
+                            'order_number' => $order->number,
+                            'apply_volume_tiers' => $calc['apply_volume_tiers'],
+                            'tier_application_mode' => $calc['tier_application_mode'],
+                            'tier_rate_behavior' => $calc['tier_rate_behavior'],
+                            'breakdown' => $calc['breakdown'],
+                        ],
+                    ],
+                );
+            }
+
+            $this->commissionRules->reconcileRetroactiveMonthAdjustment(
+                channel: $channel,
+                affiliate: null,
+                microstore: $lockedStore,
+                commissionMonth: $commissionMonth,
+                triggerOrder: $order,
+            );
 
             $lockedStore->update([
                 'orders_count' => (int) $lockedStore->orders_count + 1,
@@ -332,6 +400,35 @@ class MicrostoreAttributionService
                 'orders_count' => max(0, (int) $lockedStore->orders_count - 1),
                 'total_revenue' => max(0.0, round((float) $lockedStore->total_revenue - $attributedRevenue, 2)),
             ]);
+
+            $months = StoreCommission::query()
+                ->where('microstore_id', $lockedStore->id)
+                ->where('order_id', $order->id)
+                ->where('status', '!=', 'reversed')
+                ->pluck('commission_month')
+                ->filter()
+                ->unique()
+                ->values();
+
+            StoreCommission::query()
+                ->where('microstore_id', $lockedStore->id)
+                ->where('order_id', $order->id)
+                ->where('status', '!=', 'reversed')
+                ->update([
+                    'status' => 'reversed',
+                    'reversed_at' => now(),
+                ]);
+
+            $channel = CommissionChannelConfig::channelForMicrostoreType($lockedStore->type);
+            foreach ($months as $month) {
+                $this->commissionRules->reconcileRetroactiveMonthAdjustment(
+                    channel: $channel,
+                    affiliate: null,
+                    microstore: $lockedStore,
+                    commissionMonth: (string) $month,
+                    triggerOrder: $order,
+                );
+            }
 
             MicrostoreEvent::query()->create([
                 'microstore_id' => $lockedStore->id,

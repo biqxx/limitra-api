@@ -5,6 +5,7 @@ namespace Tests\Feature\Affiliate;
 use App\Http\Middleware\TrackAnalytics;
 use App\Models\Address\Address;
 use App\Models\Affiliate\Affiliate;
+use App\Models\Commission\CommissionChannelConfig;
 use App\Models\Affiliate\AffiliateLink;
 use App\Models\Affiliate\AffiliatePayoutMethod;
 use App\Models\Affiliate\AffiliatePromoCode;
@@ -69,6 +70,16 @@ class AffiliateFinancialIntegrityAndAttributionTest extends TestCase
             'total_earnings' => 0.00,
             'total_paid' => 0.00,
         ]);
+
+        CommissionChannelConfig::query()->updateOrCreate(
+            ['channel' => CommissionChannelConfig::CHANNEL_AFFILIATE],
+            [
+                'global_rate_basis_points' => 1000,
+                'tier_application_mode' => CommissionChannelConfig::TIER_MODE_MARGINAL,
+                'tier_rate_behavior' => CommissionChannelConfig::TIER_BEHAVIOR_ADDITIVE,
+                'is_active' => true,
+            ],
+        );
     }
 
     public function test_payout_methods_encrypt_account_number_at_rest_and_only_return_masked_details(): void

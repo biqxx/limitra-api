@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\Admin\BusinessSettingController;
+use App\Http\Controllers\Api\Admin\CommissionRulesController;
 use App\Http\Controllers\Api\Admin\PricingRulesController;
 use Illuminate\Support\Facades\Route;
 
@@ -28,4 +29,15 @@ Route::middleware(['auth:api', 'active.session'])
                 ->whereNumber('run')
                 ->name('recalculations.show');
         });
+    });
+
+Route::middleware(['auth:api', 'active.session'])
+    ->prefix('commission-rules')
+    ->name('admin.commission-rules.')
+    ->group(function (): void {
+        Route::get('/', [CommissionRulesController::class, 'index'])->name('index');
+        Route::post('preview', [CommissionRulesController::class, 'preview'])->name('preview');
+        Route::put('{channel}', [CommissionRulesController::class, 'updateChannel'])
+            ->middleware('throttle:30,1')
+            ->name('update-channel');
     });

@@ -4,6 +4,7 @@ namespace Tests\Feature\Affiliate;
 
 use App\Http\Middleware\TrackAnalytics;
 use App\Models\Affiliate\Affiliate;
+use App\Models\Commission\CommissionChannelConfig;
 use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
 use App\Models\Payment\Payment;
@@ -43,6 +44,16 @@ class AffiliateSalesCommissionTest extends TestCase
             'total_earnings' => 0.00,
             'total_paid' => 0.00,
         ]);
+
+        CommissionChannelConfig::query()->updateOrCreate(
+            ['channel' => CommissionChannelConfig::CHANNEL_AFFILIATE],
+            [
+                'global_rate_basis_points' => 1000,
+                'tier_application_mode' => CommissionChannelConfig::TIER_MODE_MARGINAL,
+                'tier_rate_behavior' => CommissionChannelConfig::TIER_BEHAVIOR_ADDITIVE,
+                'is_active' => true,
+            ],
+        );
 
         $category = Category::create([
             'name' => 'Fashion',

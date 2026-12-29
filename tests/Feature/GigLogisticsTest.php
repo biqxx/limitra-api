@@ -489,6 +489,148 @@ class GigLogisticsTest extends TestCase
         $this->assertSame(7700.0, $gig->calculateDeliveryFee(4, null, 1.0, 0, 6.6018, 3.3515)['fee']);
     }
 
+    public function test_gig_shipment_payload_clamps_weight_truncates_names_and_cleans_pickup_lga(): void
+    {
+        config(['services.gig.booking_enabled' => true]);
+        $admin = User::factory()->admin()->create();
+        $customer = User::factory()->create();
+        $address = \App\Models\Address\Address::create([
+            'user_id' => $customer->id,
+            'type' => 'delivery',
+            'label' => 'GIG Pickup',
+            'recipient_name' => 'Chidi Okonkwo',
+            'phone' => '08099998888',
+            'line1' => '12 Nurnberger Platz, beside Zenith bank, by Lobito Junction Ademola Adetokubo, Wuse 2',
+            'city' => 'ADEMOLA ADETOKUNBO (12 NURNBERGER PLATZ, BESIDE ZENITH BANK, BY LOBITO JUNTION)',
+            'state' => 'Abuja',
+            'country' => 'NG',
+            'gig_station_id' => 3,
+            'gig_service_centre_id' => 483,
+            'latitude' => 9.0675658,
+            'longitude' => 7.4169129,
+        ]);
+        $zone = \App\Models\Commerce\DeliveryZone::create([
+            'name' => 'Nigeria',
+            'country' => 'NG',
+            'states' => null,
+            'priority' => 1,
+            'active' => true,
+        ]);
+        $method = \App\Models\Commerce\DeliveryMethod::create([
+            'code' => 'gig',
+            'name' => 'GIG Logistics',
+            'type' => 'standard',
+            'active' => true,
+        ]);
+        $zone->methods()->attach($method->id, [
+            'active' => true,
+            'base_fee' => 0,
+            'estimated_days_min' => 1,
+            'estimated_days_max' => 4,
+        ]);
+        $cart = \App\Models\Cart\Cart::activeForUser($customer->id);
+        $quote = \App\Models\Commerce\CheckoutQuote::create([
+            'user_id' => $customer->id,
+            'cart_id' => $cart->id,
+            'address_id' => $address->id,
+            'delivery_method_id' => $method->id,
+            'payment_method' => 'card',
+            'currency' => 'NGN',
+            'subtotal' => 25000,
+            'discount_total' => 0,
+            'shipping_total' => 7475.50,
+            'wallet_credit' => 0,
+            'grand_total' => 32475.50,
+            'address_snapshot' => [
+                'recipient_name' => 'Chidi Okonkwo',
+                'phone' => '08099998888',
+                'line1' => $address->line1,
+                'city' => $address->city,
+                'state' => 'Abuja',
+                'country' => 'NG',
+                'gig_station_id' => 3,
+                'gig_service_centre_id' => 483,
+            ],
+            'shipping_snapshot' => [
+                'code' => 'gig',
+                'carrier' => 'gig',
+                'pickup_type' => GigLogisticsService::PICKUP_SERVICE_CENTRE,
+                'fee' => '7475.50',
+            ],
+            'expires_at' => now()->addMinutes(15),
+        ]);
+
+        $longTitle = str_repeat('Wireless Smart Home Doorbell Camera HD ', 5); // >160 chars
+        $product = Product::factory()->create([
+            'name' => $longTitle,
+            'weight_kg' => 0.1,
+        ]);
+        $order = Order::create([
+            'user_id' => $customer->id,
+            'checkout_quote_id' => $quote->id,
+            'number' => 'LMT-GIG-CLEAN-PAYLOAD',
+            'currency' => 'NGN',
+            'subtotal' => 25000,
+            'shipping_total' => 7475.50,
+            'grand_total' => 32475.50,
+            'total_amount' => 32475.50,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'fulfilment_status' => 'unfulfilled',
+            'payment_method' => 'card',
+            'contact_email' => $customer->email,
+            'delivery_method' => 'gig',
+            'shipping_address_id' => $address->id,
+            'shipping_address' => [
+                'recipient_name' => 'Chidi Okonkwo',
+                'phone' => '08099998888',
+                'line1' => $address->line1,
+                'city' => $address->city,
+                'state' => 'Abuja',
+                'country' => 'NG',
+                'gig_station_id' => 3,
+                'gig_service_centre_id' => 483,
+            ],
+        ]);
+        $order->items()->create([
+            'product_id' => $product->id,
+            'product_name' => $longTitle,
+            'quantity' => 1,
+            'unit_price' => 25000,
+            'price_at_purchase' => 25000,
+            'line_total' => 25000,
+        ]);
+
+        $gig = $this->mock(GigLogisticsService::class);
+        $gig->shouldReceive('isBookingEnabled')->andReturn(true);
+        $gig->shouldReceive('resolveLocation')->once()->with(3, 483)->andReturn([
+            'station_id' => 3,
+            'station_name' => 'ABUJA',
+            'state_name' => 'Abuja',
+            'service_centre_id' => 483,
+            'service_centre_name' => 'ADEMOLA ADETOKUNBO (12 NURNBERGER PLATZ, BESIDE ZENITH BANK, BY LOBITO JUNTION)',
+            'service_centre_address' => '12 Nurnberger Platz, beside Zenith bank, by Lobito Junction Ademola Adetokubo, Wuse 2',
+            'latitude' => 9.0675658,
+            'longitude' => 7.4169129,
+        ]);
+        $gig->shouldReceive('login')->once()->andReturn('test-token');
+        $gig->shouldReceive('createPreshipment')
+            ->once()
+            ->withArgs(function (array $payload): bool {
+                $item = $payload['ShipmentItems'][0] ?? [];
+                $loc = $payload['ReceiverDetails']['ReceiverLocation'] ?? [];
+
+                return $item['Weight'] === 0.5
+                    && mb_strlen((string) $item['ItemName']) <= 100
+                    && mb_strlen((string) $item['Description']) <= 100
+                    && $loc['LGA'] === 'ABUJA'
+                    && $loc['Name'] === 'ADEMOLA ADETOKUNBO';
+            })
+            ->andReturn(['data' => ['Waybill' => 'GIG-CLEAN-001']]);
+
+        $this->assertSame('shipped', app(GigShipmentService::class)->dispatch($order, [], $admin->id)->status);
+    }
+
     private function paidOrder(): Order
     {
         $customer = User::factory()->create();

@@ -107,7 +107,13 @@ class GigShipmentService
         ])));
 
         if ($isPickup) {
-            $receiverAddress = $location['service_centre_address'] ?: $location['service_centre_name'];
+            $receiverAddress = (string) (($location['service_centre_address'] ?? '') ?: ($location['service_centre_name'] ?? ''));
+            $receiverLga = (string) (($location['station_name'] ?? '') ?: ($address['state'] ?? ''));
+            $strippedCentre = trim((string) preg_replace('/\s*\(.*$/', '', (string) ($location['service_centre_name'] ?? '')));
+            $receiverLocName = $strippedCentre !== '' ? $strippedCentre : $receiverLga;
+        } else {
+            $receiverLocName = (string) ($address['city'] ?? $location['station_name'] ?? '');
+            $receiverLga = (string) ($address['city'] ?? $location['station_name'] ?? '');
         }
 
         $payload = [
@@ -136,8 +142,8 @@ class GigShipmentService
                     'Latitude' => (string) $receiverLat,
                     'Longitude' => (string) $receiverLng,
                     'FormattedAddress' => $receiverAddress,
-                    'Name' => (string) ($address['city'] ?? $location['station_name'] ?? ''),
-                    'LGA' => (string) ($address['city'] ?? ''),
+                    'Name' => $receiverLocName,
+                    'LGA' => $receiverLga,
                 ],
             ],
             'ShipmentDetails' => [
@@ -146,20 +152,24 @@ class GigShipmentService
                 'IsBatchPickUp' => 0,
                 'IsFromAgility' => 0,
             ],
-            'ShipmentItems' => $order->items->map(fn ($item): array => [
-                'ItemName' => (string) $item->product_name,
-                'Description' => (string) $item->product_name,
-                'ShipmentType' => 1,
-                'Quantity' => max(1, (int) $item->quantity),
-                'Weight' => $this->itemWeightKg($item->product),
-                'IsVolumetric' => false,
-                'Length' => 10,
-                'Width' => 10,
-                'Height' => 10,
-                'Value' => (float) $item->unit_price,
-                'SpecialPackageId' => (int) config('services.gig.default_special_package_id', 0),
-                'HaulageId' => 0,
-            ])->values()->all(),
+            'ShipmentItems' => $order->items->map(function ($item): array {
+                $itemName = Str::limit(trim((string) $item->product_name), 100, '');
+
+                return [
+                    'ItemName' => $itemName,
+                    'Description' => $itemName,
+                    'ShipmentType' => 1,
+                    'Quantity' => max(1, (int) $item->quantity),
+                    'Weight' => $this->itemWeightKg($item->product),
+                    'IsVolumetric' => false,
+                    'Length' => 10,
+                    'Width' => 10,
+                    'Height' => 10,
+                    'Value' => (float) $item->unit_price,
+                    'SpecialPackageId' => (int) config('services.gig.default_special_package_id', 0),
+                    'HaulageId' => 0,
+                ];
+            })->values()->all(),
         ];
 
         $this->gig->login();
@@ -377,16 +387,16 @@ class GigShipmentService
     {
         $defaultWeight = (float) config('services.gig.default_weight_kg', 1.0);
         if (! $product) {
-            return $defaultWeight;
+            return max(0.5, round($defaultWeight, 2));
         }
         if ($product->weight_kg !== null && (float) $product->weight_kg > 0) {
-            return (float) $product->weight_kg;
+            return max(0.5, round((float) $product->weight_kg, 2));
         }
         $sourceWeightLb = $product->sources?->first()?->weight_lb;
         if ($sourceWeightLb !== null && (float) $sourceWeightLb > 0) {
-            return round((float) $sourceWeightLb * 0.453592, 2);
+            return max(0.5, round((float) $sourceWeightLb * 0.453592, 2));
         }
 
-        return $defaultWeight;
+        return max(0.5, round($defaultWeight, 2));
     }
 }

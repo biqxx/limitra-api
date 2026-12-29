@@ -2,6 +2,7 @@
 
 namespace App\Services\Order;
 
+use App\Jobs\EnsureOrderGigBookingJob;
 use App\Models\Address\Address;
 use App\Models\Cart\Cart;
 use App\Models\Commerce\CheckoutQuote;
@@ -157,10 +158,14 @@ class OrderCreationService
                 $this->assertTotalsAndRules($quote, $cart, $address, $userId, $prefetchedShipping);
 
                 $isCash = $quote->payment_method === 'cash_on_delivery';
-                $isWalletPaid = (float) $quote->grand_total === 0.0 && (float) $quote->wallet_credit > 0;
-                $reservationExpiresAt = $isCash || $isWalletPaid
+                $isZeroPayable = (float) $quote->grand_total <= 0.0;
+                $baseReservationMinutes = (int) $this->settings->value('orders.inventory_reservation_minutes');
+                $reservationMinutes = ($quote->payment_method === 'bank_transfer' && $baseReservationMinutes >= 15)
+                    ? max(60, $baseReservationMinutes)
+                    : $baseReservationMinutes;
+                $reservationExpiresAt = $isCash || $isZeroPayable
                     ? null
-                    : now()->addMinutes((int) $this->settings->value('orders.inventory_reservation_minutes'));
+                    : now()->addMinutes($reservationMinutes);
                 $storesByProduct = $this->microstores->resolveForProducts(
                     $userId,
                     $data,
@@ -180,8 +185,8 @@ class OrderCreationService
                     'shipping_total' => $quote->shipping_total,
                     'grand_total' => $quote->grand_total,
                     'total_amount' => $quote->grand_total,
-                    'status' => $isCash || $isWalletPaid ? 'confirmed' : 'pending_payment',
-                    'payment_status' => $isWalletPaid ? 'paid' : ($isCash ? 'unpaid' : 'pending'),
+                    'status' => $isCash || $isZeroPayable ? 'confirmed' : 'pending_payment',
+                    'payment_status' => $isZeroPayable ? 'paid' : ($isCash ? 'unpaid' : 'pending'),
                     'fulfilment_status' => 'unfulfilled',
                     'payment_method' => $quote->payment_method,
                     'contact_email' => strtolower($data['contact_email']),
@@ -238,12 +243,16 @@ class OrderCreationService
 
                 $quote->update(['consumed_at' => now()]);
                 $cart->checkout();
-                if ($isWalletPaid) {
+                if ($isZeroPayable) {
                     $this->affiliates->recordSales($order);
                     $this->microstores->recordOrder($order);
                     $orderId = $order->id;
-                    DB::afterCommit(static function () use ($orderId, $userId): void {
+                    $deliveryMethod = $order->delivery_method;
+                    DB::afterCommit(static function () use ($orderId, $userId, $deliveryMethod): void {
                         User::find($userId)?->notify(new OrderConfirmedNotification($orderId));
+                        if ($deliveryMethod === 'gig') {
+                            EnsureOrderGigBookingJob::dispatch($orderId);
+                        }
                     });
                 }
                 $record->update([

@@ -15,10 +15,13 @@ use App\Services\AffiliateService;
 use App\Services\Cart\CartService;
 use App\Services\Commerce\DeliveryService;
 use App\Services\Microstore\MicrostoreAttributionService;
+use App\Services\Payment\PaymentSettlementService;
+use App\Services\Payment\PaystackService;
 use App\Services\Payment\WalletCheckoutService;
 use App\Services\Referral\ReferralRewardService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class OrderLifecycleService
 {
@@ -33,6 +36,27 @@ class OrderLifecycleService
 
     public function cancel(Order $order, int $userId, string $reason): Order
     {
+        if ((int) $order->user_id === $userId
+            && $order->status === 'pending_payment'
+            && filled(config('services.paystack.secret_key'))) {
+            $pendingPayments = $order->payments()
+                ->where('provider', 'paystack')
+                ->where('status', 'pending')
+                ->get();
+
+            foreach ($pendingPayments as $pendingPayment) {
+                try {
+                    $transaction = app(PaystackService::class)->verifyTransaction($pendingPayment->reference);
+                    $providerStatus = strtolower((string) ($transaction['status'] ?? ''));
+                    if (in_array($providerStatus, ['abandoned', 'failed', 'success'], true)) {
+                        app(PaymentSettlementService::class)->apply($pendingPayment, $transaction);
+                    }
+                } catch (Throwable) {
+                    // Keep payment pending so cancellation remains safely blocked when Paystack cannot confirm status.
+                }
+            }
+        }
+
         return DB::transaction(function () use ($order, $userId, $reason) {
             $order = Order::whereKey($order->id)->where('user_id', $userId)->lockForUpdate()->firstOrFail();
             if ($order->status === 'cancelled') {
@@ -48,10 +72,8 @@ class OrderLifecycleService
             }
 
             $payments = $order->payments()->lockForUpdate()->get();
-            $walletOnlyPayment = (float) $order->grand_total === 0.0
-                && (float) $order->credit_total > 0
-                && $payments->isEmpty();
-            if (($order->payment_status === 'paid' && ! $walletOnlyPayment)
+            $zeroPayableOrder = (float) $order->grand_total <= 0.0 && $payments->isEmpty();
+            if (($order->payment_status === 'paid' && ! $zeroPayableOrder)
                 || $payments->contains(fn ($payment) => in_array($payment->status, ['initializing', 'pending', 'succeeded'], true))) {
                 $this->invalid('order', 'This order has an active or completed payment and requires a refund workflow.');
             }
@@ -80,7 +102,7 @@ class OrderLifecycleService
                 'cancelled_at' => now(),
                 'cancellation_reason' => $reason,
                 'cancellation_code' => 'customer_requested',
-                'payment_status' => $walletOnlyPayment ? 'refunded' : $order->payment_status,
+                'payment_status' => $zeroPayableOrder ? 'refunded' : $order->payment_status,
             ]);
             $this->walletCheckout->refundForOrder($order, 'customer_cancelled');
             $this->affiliates->reverseCommissionsForOrder($order, 'customer_cancelled');

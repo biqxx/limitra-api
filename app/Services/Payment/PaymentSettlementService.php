@@ -13,6 +13,7 @@ use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Order\InventoryReservationService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class PaymentSettlementService
 {
@@ -38,6 +39,15 @@ class PaymentSettlementService
                 'abandoned' => 'abandoned',
                 default => 'pending',
             };
+
+            // Never downgrade an already-succeeded payment (e.g. out-of-order charge.failed webhook).
+            if ($payment->status === 'succeeded' && $status !== 'succeeded') {
+                return $payment;
+            }
+            if ($payment->status === 'succeeded'
+                && in_array($order->payment_status, ['paid', 'partially_refunded', 'refunded'], true)) {
+                return $payment;
+            }
 
             $payment->update([
                 'status' => $status,
@@ -160,8 +170,23 @@ class PaymentSettlementService
         }
 
         $providerEmail = $transaction['customer']['email'] ?? null;
-        if ($providerEmail && strtolower($providerEmail) !== strtolower($payment->customer_email)) {
-            throw new PaymentGatewayException('The provider customer does not match this payment.');
+        if ($providerEmail) {
+            $providerEmailLower = strtolower((string) $providerEmail);
+            $orderUserEmailLower = strtolower((string) ($payment->order?->user?->email ?? ''));
+            $paymentEmailLower = strtolower((string) $payment->customer_email);
+
+            if ($providerEmailLower !== $paymentEmailLower && ($orderUserEmailLower === '' || $providerEmailLower !== $orderUserEmailLower)) {
+                if ($payment->saved_card_id !== null) {
+                    Log::warning('Paystack saved-card customer email differed from payment record', [
+                        'payment_id' => $payment->id,
+                        'reference' => $payment->reference,
+                        'provider_email' => $providerEmailLower,
+                        'payment_email' => $paymentEmailLower,
+                    ]);
+                } else {
+                    throw new PaymentGatewayException('The provider customer does not match this payment.');
+                }
+            }
         }
     }
 }

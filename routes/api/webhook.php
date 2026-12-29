@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\XWebhookController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('webhooks/payments/{provider}', [PaymentWebhookController::class, 'handle'])
+    ->middleware('throttle:300,1')
     ->name('webhooks.payments');
 
 // Meta (WhatsApp / Instagram / Facebook) — HMAC-SHA256 via app secret.

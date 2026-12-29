@@ -17,6 +17,11 @@ class PaymentWebhookController extends BaseController
             return $this->error('Unsupported payment provider.', 404);
         }
 
+        $allowedIps = (array) config('services.paystack.webhook_allowed_ips', []);
+        if ($allowedIps !== [] && ! in_array($request->ip(), $allowedIps, true)) {
+            return $this->error('Webhook source IP is not allowed.', 403);
+        }
+
         $rawPayload = $request->getContent();
         if (! $paystack->hasValidWebhookSignature($rawPayload, $request->header('x-paystack-signature'))) {
             return $this->error('Invalid webhook signature.', 401);
@@ -25,6 +30,12 @@ class PaymentWebhookController extends BaseController
         $payload = json_decode($rawPayload, true);
         if (! is_array($payload) || ! is_string($payload['event'] ?? null) || ! is_array($payload['data'] ?? null)) {
             return $this->error('Invalid webhook payload.', 400);
+        }
+
+        $secretKey = (string) config('services.paystack.secret_key', '');
+        $eventDomain = isset($payload['data']['domain']) ? strtolower((string) $payload['data']['domain']) : null;
+        if (str_starts_with($secretKey, 'sk_live_') && $eventDomain !== null && $eventDomain !== 'live') {
+            return $this->error('Test-mode webhook payload rejected in live mode.', 400);
         }
 
         $payloadHash = hash('sha256', $rawPayload);

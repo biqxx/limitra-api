@@ -38,6 +38,10 @@ return [
     'paystack' => [
         'secret_key' => env('PAYSTACK_SECRET_KEY'),
         'base_url' => env('PAYSTACK_BASE_URL', 'https://api.paystack.co'),
+        'webhook_allowed_ips' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('PAYSTACK_WEBHOOK_ALLOWED_IPS', '')),
+        ))),
     ],
 
     'redstar' => [

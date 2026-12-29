@@ -58,6 +58,12 @@ class PaymentInitializationService
                 }
 
                 $savedCard = $this->savedCard($data['saved_card_id'] ?? null, $userId, $data['method']);
+                if ($lockedParent && $order->payment_method !== $data['method']) {
+                    $order->update(['payment_method' => $data['method']]);
+                }
+                $customerEmail = $savedCard
+                    ? strtolower((string) ($order->user()->value('email') ?: $order->contact_email))
+                    : strtolower($order->contact_email);
                 $record = IdempotencyKey::create([
                     'user_id' => $userId,
                     'operation' => $operation,
@@ -77,7 +83,7 @@ class PaymentInitializationService
                     'currency' => $order->currency,
                     'amount' => $order->grand_total,
                     'amount_minor' => $this->toMinorUnits($order->grand_total),
-                    'customer_email' => strtolower($order->contact_email),
+                    'customer_email' => $customerEmail,
                     'callback_url' => $data['callback_url'] ?? null,
                 ]);
                 $record->update(['resource_type' => Payment::class, 'resource_id' => $payment->id]);
@@ -156,12 +162,19 @@ class PaymentInitializationService
         if ($order->payment_method === 'cash_on_delivery') {
             throw ValidationException::withMessages(['method' => ['Cash-on-delivery orders do not use online payment initialization.']]);
         }
-        if ($order->payment_method !== $method) {
+        if ($parent) {
+            if ($parent->order_id !== $order->id || $parent->user_id !== $order->user_id
+                || ! in_array($parent->status, ['failed', 'abandoned'], true)) {
+                throw ValidationException::withMessages(['payment' => ['Only a failed or abandoned payment can be retried.']]);
+            }
+            if (! in_array($method, ['card', 'bank_transfer'], true)) {
+                throw ValidationException::withMessages(['method' => ['The payment method is invalid.']]);
+            }
+            if ($order->payments()->whereIn('status', ['initializing', 'pending', 'succeeded'])->exists()) {
+                throw ValidationException::withMessages(['order_id' => ['This order already has an active or completed payment.']]);
+            }
+        } elseif ($order->payment_method !== $method) {
             throw ValidationException::withMessages(['method' => ['The payment method must match the order.']]);
-        }
-        if ($parent && ($parent->order_id !== $order->id || $parent->user_id !== $order->user_id
-            || ! in_array($parent->status, ['failed', 'abandoned'], true))) {
-            throw ValidationException::withMessages(['payment' => ['Only a failed or abandoned payment can be retried.']]);
         }
     }
 

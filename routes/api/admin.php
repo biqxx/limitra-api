@@ -30,6 +30,7 @@ Route::middleware(['auth:api', 'active.session'])
     ->name('admin.products.')
     ->group(function (): void {
         Route::get('/', [AdminProductController::class, 'index'])->middleware('permission:catalog.read')->name('index');
+        Route::get('filter-options', [AdminProductController::class, 'filterOptions'])->middleware('permission:catalog.read')->name('filter-options');
         Route::patch('bulk-status', [AdminProductController::class, 'bulkStatus'])->middleware('permission:catalog.update')->name('bulk-status');
         Route::post('bulk-recalculate-price', [AdminProductController::class, 'bulkRecalculatePrice'])->middleware(['permission:catalog.sourcing', 'throttle:30,1'])->name('bulk-recalculate-price');
         Route::get('{product}', [AdminProductController::class, 'show'])->middleware('permission:catalog.read')->withTrashed()->name('show');

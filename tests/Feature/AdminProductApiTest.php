@@ -3,8 +3,14 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\TrackAnalytics;
+use App\Models\Commission\CommissionCategoryRate;
+use App\Models\Commission\CommissionChannelConfig;
+use App\Models\Commission\ProductCommissionOverride;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
+use App\Models\Product\ProductSource;
+use App\Models\Product\ProductUpdateQueueItem;
+use App\Models\Product\ProductVariant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -391,6 +397,296 @@ class AdminProductApiTest extends TestCase
         $this->assertArrayNotHasKey('creator', $customerShow);
         $this->assertArrayNotHasKey('created_by', $customerShow);
         $this->assertArrayNotHasKey('updated_by', $customerShow);
+    }
+
+    public function test_admin_filters_products_by_price_discount_and_commission_ranges(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $phones = $this->category();
+        $fashion = Category::query()->create([
+            'name' => 'Fashion',
+            'slug' => 'fashion',
+            'active' => true,
+        ]);
+
+        // Set global affiliate rate = 5%, fashion category affiliate rate = 8%, microstore global = 10%
+        CommissionChannelConfig::query()->updateOrCreate(
+            ['channel' => CommissionChannelConfig::CHANNEL_AFFILIATE],
+            ['global_rate_basis_points' => 500, 'is_active' => true],
+        );
+        CommissionChannelConfig::query()->updateOrCreate(
+            ['channel' => CommissionChannelConfig::CHANNEL_MICROSTORE],
+            ['global_rate_basis_points' => 1000, 'is_active' => true],
+        );
+        CommissionCategoryRate::query()->create([
+            'channel' => CommissionChannelConfig::CHANNEL_AFFILIATE,
+            'category_id' => $fashion->id,
+            'rate_basis_points' => 800,
+        ]);
+
+        // ₦10,000, no discount (0%), affiliate 5% (global)
+        $budget = $this->product($phones, [
+            'name' => 'Budget Cable',
+            'slug' => 'budget-cable',
+            'price' => 10000,
+        ]);
+
+        // ₦40,000 (was ₦50,000 => 20% active discount), affiliate 8% (category)
+        $discounted = $this->product($fashion, [
+            'name' => 'Discounted Jacket',
+            'slug' => 'discounted-jacket',
+            'price' => 40000,
+            'compare_at_price' => 50000,
+            'discount_starts_at' => now()->subDay(),
+            'discount_ends_at' => now()->addDay(),
+        ]);
+
+        // ₦120,000 (expired discount from ₦150,000 => effective price ₦150,000, active discount 0%), affiliate override 12%
+        $flagship = $this->product($phones, [
+            'name' => 'Flagship Phone',
+            'slug' => 'flagship-phone',
+            'price' => 120000,
+            'compare_at_price' => 150000,
+            'discount_starts_at' => now()->subDays(5),
+            'discount_ends_at' => now()->subDay(),
+        ]);
+        ProductCommissionOverride::query()->create([
+            'product_id' => $flagship->id,
+            'channel' => CommissionChannelConfig::CHANNEL_AFFILIATE,
+            'rate_basis_points' => 1200,
+            'apply_volume_tiers' => false,
+        ]);
+
+        // Price range (uses effective price: ₦10k, ₦40k, ₦150k)
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?min_price=20000&max_price=100000')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $discounted->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?min_price=140000')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $flagship->id);
+
+        // Discount range (active discounts only: 0%, 20%, 0%)
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?min_discount=15&max_discount=30')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $discounted->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?min_discount=0&max_discount=0')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 2);
+
+        // Commission range (affiliate: 5%, 8%, 12%)
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?commission_channel=affiliate&min_commission=7&max_commission=10')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $discounted->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?commission_channel=affiliate&min_commission=11')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $flagship->id);
+
+        // MicroStore channel (all inherit 10% global)
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?commission_channel=microstore&min_commission=9.5&max_commission=10.5')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 3);
+
+        $this->assertNotNull($budget->id);
+    }
+
+    public function test_admin_filters_products_by_sourcing_profit_sync_flags_creator_date_and_brand(): void
+    {
+        $admin = User::factory()->admin()->create(['username' => 'admin_creator']);
+        $staff = User::factory()->create(['username' => 'staff_creator', 'role' => 'staff']);
+        $category = $this->category();
+
+        // 1. Sourced Amazon product, approved pricing, cost ₦60,000, price ₦100,000 => profit ₦40,000 (40% margin), queued, has variant & override & image
+        $sourced = $this->product($category, [
+            'name' => 'Sony Headphones',
+            'slug' => 'sony-headphones',
+            'brand' => 'Sony',
+            'price' => 100000,
+            'is_featured' => true,
+            'is_bestseller' => false,
+            'images' => ['https://cdn.example.com/sony.jpg'],
+            'created_by' => $admin->id,
+        ]);
+        $sourcedSource = ProductSource::query()->create([
+            'product_id' => $sourced->id,
+            'supplier' => 'amazon',
+            'external_product_id' => 'AMZ-SONY-1',
+            'pricing_status' => 'approved',
+            'cost_breakdown' => [
+                'supplier_cost_ngn' => 45000,
+                'air_cargo_ngn' => 10000,
+                'sales_tax_ngn' => 5000,
+            ],
+            'source_snapshot' => ['title' => 'Sony'],
+            'last_synced_at' => now()->subDays(10),
+        ]);
+        ProductUpdateQueueItem::query()->create([
+            'product_id' => $sourced->id,
+            'product_source_id' => $sourcedSource->id,
+            'requested_by' => $admin->id,
+            'status' => ProductUpdateQueueItem::STATUS_PENDING,
+            'requested_at' => now(),
+        ]);
+        ProductVariant::query()->create([
+            'product_id' => $sourced->id,
+            'sku' => 'SONY-BLK',
+            'attributes' => ['Color' => 'Black'],
+            'price' => 100000,
+            'stock' => 5,
+            'status' => 'active',
+        ]);
+        ProductCommissionOverride::query()->create([
+            'product_id' => $sourced->id,
+            'channel' => CommissionChannelConfig::CHANNEL_AFFILIATE,
+            'rate_basis_points' => 900,
+            'apply_volume_tiers' => false,
+        ]);
+
+        // 2. Sourced eBay product, blocked pricing, cost ₦55,000, price ₦50,000 => profit -₦5,000 (-10% margin), failed update, missing images, older date
+        $losing = $this->product($category, [
+            'name' => 'Apple Charger',
+            'slug' => 'apple-charger',
+            'brand' => 'Apple',
+            'price' => 50000,
+            'compare_at_price' => 60000,
+            'discount_starts_at' => now()->subDay(),
+            'discount_ends_at' => now()->addDay(),
+            'is_featured' => false,
+            'is_bestseller' => true,
+            'images' => [],
+            'created_by' => $staff->id,
+        ]);
+        $losing->forceFill(['created_at' => now()->subDays(20)])->save();
+        $losingSource = ProductSource::query()->create([
+            'product_id' => $losing->id,
+            'supplier' => 'ebay',
+            'external_product_id' => 'EBAY-APP-1',
+            'pricing_status' => 'blocked',
+            'cost_breakdown' => ['landed_cost_ngn' => 55000],
+            'source_snapshot' => ['title' => 'Apple'],
+            'last_synced_at' => null,
+        ]);
+        ProductUpdateQueueItem::query()->create([
+            'product_id' => $losing->id,
+            'product_source_id' => $losingSource->id,
+            'requested_by' => $staff->id,
+            'status' => ProductUpdateQueueItem::STATUS_FAILED,
+            'requested_at' => now()->subHour(),
+        ]);
+
+        // 3. Manual unsourced product
+        $manual = $this->product($category, [
+            'name' => 'Local Tee',
+            'slug' => 'local-tee',
+            'brand' => 'Limitra',
+            'price' => 15000,
+            'images' => null,
+            'created_by' => $staff->id,
+        ]);
+
+        // Filter options endpoint
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products/filter-options')
+            ->assertOk()
+            ->assertJsonCount(2, 'data.creators')
+            ->assertJsonPath('data.brands', ['Apple', 'Limitra', 'Sony']);
+
+        // Supplier / manual
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?source=manual')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $manual->id);
+
+        // Brand (case-insensitive substring)
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?brand=son')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $sourced->id);
+
+        // Pricing status
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?pricing_status=blocked')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $losing->id);
+
+        // Profit & Margin (including negative profit!)
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?max_profit=0')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $losing->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?min_margin=35&max_margin=45')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $sourced->id);
+
+        // Sync / queue statuses
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?sync_status=queued')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $sourced->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?sync_status=failed')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $losing->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?sync_status=stale_7d')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 2);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?sync_status=never_synced')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $losing->id);
+
+        // Quick flags
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?on_sale=1&is_bestseller=1')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $losing->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?has_commission_override=1&has_variants=1&is_featured=1')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $sourced->id);
+
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?missing_images=1')
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 2);
+
+        // Creator & date added
+        $this->actingAs($admin, 'api')
+            ->getJson('/api/v1/admin/products?created_by='.$staff->id.'&created_to='.now()->subDays(10)->toDateString())
+            ->assertOk()
+            ->assertJsonPath('data.pagination.total', 1)
+            ->assertJsonPath('data.items.0.id', $losing->id);
     }
 
     private function category(): Category

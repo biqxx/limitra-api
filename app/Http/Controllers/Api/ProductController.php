@@ -114,7 +114,7 @@ class ProductController extends BaseController
                 ->when($request->boolean('featured'), fn ($q) => $q->where('is_featured', true))
                 ->when($request->boolean('bestseller'), fn ($q) => $q->where('is_bestseller', true))
                 ->orderBy($sortBy, $sortDir)
-                ->when($search !== '', fn ($q) => $q->orderBy('id', 'desc'))
+                ->when($sortBy !== 'id', fn ($q) => $q->orderBy('id', 'desc'))
                 ->paginate($request->integer('per_page', 20))
                 ->withQueryString();
 

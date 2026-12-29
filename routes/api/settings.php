@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\Admin\BusinessSettingController;
 use App\Http\Controllers\Api\Admin\CommissionRulesController;
 use App\Http\Controllers\Api\Admin\PricingRulesController;
 use App\Http\Controllers\Api\Admin\ProductRecategorizationController;
+use App\Http\Controllers\Api\Admin\ProductUpdateQueueController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['auth:api', 'active.session', 'permission:settings.read'])->prefix('settings')->name('admin.settings.')->group(function () {
@@ -74,4 +75,20 @@ Route::middleware(['auth:api', 'active.session', 'permission:catalog.ai_recatego
             ->whereNumber('run')
             ->middleware('throttle:10,1')
             ->name('runs.rollback');
+    });
+
+Route::middleware(['auth:api', 'active.session', 'permission:catalog.bulk_update_queue'])
+    ->prefix('settings/product-update-queue')
+    ->name('admin.settings.product-update-queue.')
+    ->group(function (): void {
+        Route::get('status', [ProductUpdateQueueController::class, 'bulkStatus'])->name('status');
+        Route::post('enqueue-all', [ProductUpdateQueueController::class, 'enqueueAll'])
+            ->middleware('throttle:10,1')
+            ->name('enqueue-all');
+        Route::post('retry-failed', [ProductUpdateQueueController::class, 'retryFailed'])
+            ->middleware('throttle:10,1')
+            ->name('retry-failed');
+        Route::post('clear-pending', [ProductUpdateQueueController::class, 'clearPending'])
+            ->middleware('throttle:10,1')
+            ->name('clear-pending');
     });

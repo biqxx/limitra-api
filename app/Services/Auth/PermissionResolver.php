@@ -11,6 +11,7 @@ class PermissionResolver
     /** @var list<string> */
     public const EXPLICIT_ONLY_PERMISSIONS = [
         'catalog.ai_recategorize',
+        'catalog.bulk_update_queue',
     ];
 
     public static function isExplicitOnly(string $permission): bool

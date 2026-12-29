@@ -20,11 +20,16 @@ class ProductUpdateQueueItem extends Model
         'product_id',
         'product_source_id',
         'requested_by',
+        'claimed_by',
+        'worker_id',
         'status',
         'attempts',
+        'max_attempts',
         'error_message',
         'requested_at',
         'started_at',
+        'lease_expires_at',
+        'next_attempt_at',
         'completed_at',
     ];
 
@@ -32,8 +37,11 @@ class ProductUpdateQueueItem extends Model
     {
         return [
             'attempts' => 'integer',
+            'max_attempts' => 'integer',
             'requested_at' => 'datetime',
             'started_at' => 'datetime',
+            'lease_expires_at' => 'datetime',
+            'next_attempt_at' => 'datetime',
             'completed_at' => 'datetime',
         ];
     }
@@ -51,5 +59,10 @@ class ProductUpdateQueueItem extends Model
     public function requestedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'requested_by');
+    }
+
+    public function claimedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'claimed_by');
     }
 }

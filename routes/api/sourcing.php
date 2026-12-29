@@ -34,9 +34,15 @@ Route::middleware(['auth:api', 'active.session', 'permission:catalog.sourcing'])
         Route::post('update-queue', [ProductUpdateQueueController::class, 'enqueue'])
             ->middleware('throttle:30,1')
             ->name('update-queue.enqueue');
+        Route::post('update-queue/claim-next', [ProductUpdateQueueController::class, 'claimNext'])
+            ->middleware('throttle:120,1')
+            ->name('update-queue.claim-next');
         Route::post('update-queue/{queueItem}/claim', [ProductUpdateQueueController::class, 'claim'])
             ->middleware('throttle:60,1')
             ->name('update-queue.claim');
+        Route::post('update-queue/{queueItem}/release', [ProductUpdateQueueController::class, 'release'])
+            ->middleware('throttle:120,1')
+            ->name('update-queue.release');
         Route::post('update-queue/{queueItem}/complete', [ProductUpdateQueueController::class, 'complete'])
             ->middleware('throttle:60,1')
             ->name('update-queue.complete');

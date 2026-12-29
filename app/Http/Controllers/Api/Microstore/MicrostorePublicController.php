@@ -102,44 +102,70 @@ class MicrostorePublicController extends BaseController
     public function show(string $slug, Request $request): JsonResponse
     {
         $storeType = $this->resolveStoreType($request);
+        $version = (string) Cache::get('storefront:home:version', '1');
+        $cacheKey = "storefront:microstore:show:v{$version}:".hash('xxh128', ($storeType ?? 'any').'|'.$slug);
 
-        $microstore = Microstore::query()
-            ->with([
-                'user:id,username,email',
-                'curatedProducts' => fn ($query) => $query
-                    ->whereHas('product', fn ($productQuery) => $productQuery->where('status', 'active'))
-                    ->with(['product' => fn ($product) => $product->with(['productImages', 'category'])->withCount('variants')]),
-            ])
-            ->when($storeType, fn ($q) => $q->where('type', $storeType))
-            ->where('slug', $slug)
-            ->where('status', 'active')
-            ->where('moderation_status', 'approved')
-            ->firstOrFail();
+        $payload = Cache::remember($cacheKey, 600, function () use ($storeType, $slug, $request): ?array {
+            $microstore = Microstore::query()
+                ->with([
+                    'user:id,username,email',
+                    'curatedProducts' => fn ($query) => $query
+                        ->whereHas('product', fn ($productQuery) => $productQuery->where('status', 'active'))
+                        ->with(['product' => fn ($product) => $product->with(['productImages', 'category'])->withCount('variants')]),
+                ])
+                ->when($storeType, fn ($q) => $q->where('type', $storeType))
+                ->where('slug', $slug)
+                ->where('status', 'active')
+                ->where('moderation_status', 'approved')
+                ->first();
 
-        $microstore->increment('views_count');
+            if (! $microstore) {
+                return null;
+            }
 
-        MicrostoreEvent::create([
-            'microstore_id' => $microstore->id,
-            'user_id' => $request->user('api')?->id,
-            'event_type' => 'view',
-            'session_id' => $request->header('X-Session-ID'),
-            'created_at' => now(),
-        ]);
+            $data = $microstore->withoutRelations()->toArray();
+            $data['user'] = $microstore->user?->toArray();
+            $data['curated_products'] = $microstore->curatedProducts
+                ->filter(fn ($item) => $item->product !== null)
+                ->map(function ($item) use ($request): array {
+                    $product = (new ProductResource($item->product))->resolve($request);
+                    if ($item->product->productImages->isEmpty()) {
+                        $product['images'] = $item->product->images ?? [];
+                    }
 
-        $payload = $microstore->withoutRelations()->toArray();
-        $payload['user'] = $microstore->user;
-        $payload['curated_products'] = $microstore->curatedProducts
-            ->filter(fn ($item) => $item->product !== null)
-            ->map(function ($item) use ($request): array {
-                $product = (new ProductResource($item->product))->resolve($request);
-                if ($item->product->productImages->isEmpty()) {
-                    $product['images'] = $item->product->images ?? [];
+                    return [...$item->withoutRelations()->toArray(), 'product' => $product];
+                })->values()->all();
+
+            return $data;
+        });
+
+        if ($payload === null) {
+            return $this->error('Store not found.', 404);
+        }
+
+        $microstoreId = (int) ($payload['id'] ?? 0);
+        $userId = $request->user('api')?->id;
+        $sessionId = $request->header('X-Session-ID');
+
+        if ($microstoreId > 0) {
+            dispatch(static function () use ($microstoreId, $userId, $sessionId): void {
+                try {
+                    Microstore::whereKey($microstoreId)->increment('views_count');
+                    MicrostoreEvent::create([
+                        'microstore_id' => $microstoreId,
+                        'user_id' => $userId,
+                        'event_type' => 'view',
+                        'session_id' => $sessionId,
+                        'created_at' => now(),
+                    ]);
+                } catch (\Throwable) {
+                    // Best-effort view tracking must not fail the response lifecycle.
                 }
+            })->afterResponse();
+        }
 
-                return [...$item->withoutRelations()->toArray(), 'product' => $product];
-            })->values();
-
-        return $this->success($payload);
+        return $this->success($payload)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     public function products(string $slug, Request $request): JsonResponse

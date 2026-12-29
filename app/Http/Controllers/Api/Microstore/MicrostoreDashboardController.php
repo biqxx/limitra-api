@@ -127,38 +127,42 @@ class MicrostoreDashboardController extends BaseController
     public function inventory(Request $request): JsonResponse
     {
         $microstore = $this->ownedStoreOrFail($request);
+        $perPage = min(max($request->integer('per_page', 25), 1), 100);
 
-        $curated = MicrostoreProduct::query()
+        $summaryRow = DB::table('microstore_products')
+            ->leftJoin('products', 'products.id', '=', 'microstore_products.product_id')
+            ->where('microstore_products.microstore_id', $microstore->id)
+            ->selectRaw(
+                'COUNT(*) AS total_items,
+                 SUM(CASE WHEN COALESCE(products.stock, 0) <= 0 THEN 1 ELSE 0 END) AS out_of_stock,
+                 SUM(CASE WHEN COALESCE(products.stock, 0) > 0 AND COALESCE(products.stock, 0) <= COALESCE(products.low_stock_threshold, 5) THEN 1 ELSE 0 END) AS low_stock,
+                 SUM(CASE WHEN COALESCE(products.stock, 0) > COALESCE(products.low_stock_threshold, 5) THEN 1 ELSE 0 END) AS in_stock'
+            )
+            ->first();
+
+        $paginator = MicrostoreProduct::query()
             ->with(['product.productImages', 'product.variants', 'product.commissionOverrides'])
             ->where('microstore_id', $microstore->id)
             ->orderByDesc('is_pinned')
             ->orderBy('sort_order')
-            ->get();
+            ->paginate($perPage);
 
         $channel = CommissionChannelConfig::channelForMicrostoreType($microstore->type);
         $rulesContext = $this->commissionRules->requestContext($request);
 
         $summary = [
-            'total_items' => $curated->count(),
-            'in_stock' => 0,
-            'low_stock' => 0,
-            'out_of_stock' => 0,
+            'total_items' => (int) ($summaryRow->total_items ?? 0),
+            'in_stock' => (int) ($summaryRow->in_stock ?? 0),
+            'low_stock' => (int) ($summaryRow->low_stock ?? 0),
+            'out_of_stock' => (int) ($summaryRow->out_of_stock ?? 0),
         ];
 
-        $items = $curated->map(function (MicrostoreProduct $entry) use (&$summary, $channel, $rulesContext): array {
+        $items = collect($paginator->items())->map(function (MicrostoreProduct $entry) use ($channel, $rulesContext): array {
             $product = $entry->product;
             $stock = (int) ($product?->stock ?? 0);
             $threshold = (int) ($product?->low_stock_threshold ?? 5);
             $outOfStock = $stock <= 0;
             $lowStock = ! $outOfStock && $stock <= $threshold;
-
-            if ($outOfStock) {
-                $summary['out_of_stock']++;
-            } elseif ($lowStock) {
-                $summary['low_stock']++;
-            } else {
-                $summary['in_stock']++;
-            }
 
             $image = $product?->productImages?->first()?->path
                 ?? (is_array($product?->images) ? ($product->images[0] ?? null) : null);
@@ -195,6 +199,12 @@ class MicrostoreDashboardController extends BaseController
         return $this->success([
             'summary' => $summary,
             'items' => $items,
+            'pagination' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+            ],
         ], 'Store inventory retrieved.');
     }
 

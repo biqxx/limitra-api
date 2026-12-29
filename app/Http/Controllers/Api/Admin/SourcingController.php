@@ -13,8 +13,13 @@ class SourcingController extends BaseController
     public function index(Request $request): JsonResponse
     {
         $perPage = min(max($request->integer('per_page', 20), 1), 100);
+        $includeFull = $request->boolean('include_variants');
+        $relations = $includeFull
+            ? ['product.category', 'product.subcategory', 'product.productImages', 'product.specifications', 'product.variants', 'currentPriceQuote', 'approvedPriceQuote']
+            : ['product.category:id,name,slug', 'product.subcategory:id,name,slug', 'product.productImages', 'currentPriceQuote', 'approvedPriceQuote'];
+
         $sources = ProductSource::query()
-            ->with(['product.category', 'product.subcategory', 'product.productImages', 'product.specifications', 'product.variants', 'currentPriceQuote', 'approvedPriceQuote'])
+            ->with($relations)
             ->latest('id')
             ->paginate($perPage);
 

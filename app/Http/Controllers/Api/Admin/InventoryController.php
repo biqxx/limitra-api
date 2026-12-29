@@ -41,23 +41,35 @@ class InventoryController extends BaseController
             'status' => ['sometimes', 'string', 'in:in_stock,low_stock,out_of_stock'],
             'category_id' => ['sometimes', 'integer', 'exists:categories,id'],
             'search' => ['sometimes', 'string', 'max:100'],
+            'sort' => ['sometimes', 'string', 'in:latest,stock_asc,stock_desc,name_asc'],
+            'summary' => ['sometimes', 'boolean'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 
+        $summaryMode = $request->boolean('summary');
         $query = Product::query()
-            ->with(['category:id,name', 'variants:id,product_id,sku,stock,low_stock_threshold,attributes'])
-            ->latest('id');
+            ->with($summaryMode
+                ? ['category:id,name', 'productImages']
+                : ['category:id,name', 'variants:id,product_id,sku,stock,low_stock_threshold,attributes'])
+            ->when($summaryMode, fn ($q) => $q->withCount('variants'));
+
+        match ($request->input('sort', 'latest')) {
+            'stock_asc' => $query->orderBy('stock', 'asc')->orderBy('id', 'desc'),
+            'stock_desc' => $query->orderBy('stock', 'desc')->orderBy('id', 'desc'),
+            'name_asc' => $query->orderBy('name', 'asc')->orderBy('id', 'desc'),
+            default => $query->latest('id'),
+        };
 
         if ($request->filled('category_id')) {
             $query->where('category_id', $request->integer('category_id'));
         }
 
         if ($request->filled('search')) {
-            $search = (string) $request->input('search');
+            $search = mb_strtolower(trim((string) $request->input('search')));
             $query->where(function ($q) use ($search): void {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('sku', 'like', "%{$search}%")
-                    ->orWhere('brand', 'like', "%{$search}%");
+                $q->whereRaw('LOWER(name) LIKE ?', ["%{$search}%"])
+                    ->orWhereRaw('LOWER(COALESCE(sku, \'\')) LIKE ?', ["%{$search}%"])
+                    ->orWhereRaw('LOWER(COALESCE(brand, \'\')) LIKE ?', ["%{$search}%"]);
             });
         }
 
@@ -73,24 +85,36 @@ class InventoryController extends BaseController
         $perPage = min(max($request->integer('per_page', 20), 1), 100);
         $paginator = $query->paginate($perPage);
 
-        $items = collect($paginator->items())->map(function (Product $product): array {
+        $totals = Product::query()
+            ->selectRaw('COUNT(*) as total_skus')
+            ->selectRaw('SUM(CASE WHEN stock <= 0 THEN 1 ELSE 0 END) as out_of_stock')
+            ->selectRaw('SUM(CASE WHEN stock > 0 AND stock <= low_stock_threshold THEN 1 ELSE 0 END) as low_stock')
+            ->first();
+
+        $items = collect($paginator->items())->map(function (Product $product) use ($summaryMode): array {
             $status = match (true) {
                 $product->stock <= 0 => 'out_of_stock',
                 $product->stock <= $product->low_stock_threshold => 'low_stock',
                 default => 'in_stock',
             };
 
+            $firstImage = $summaryMode
+                ? ($product->productImages->first()?->path ?? (is_array($product->images) ? ($product->images[0] ?? null) : null))
+                : null;
+
             return [
                 'id' => $product->id,
                 'name' => $product->name,
                 'sku' => $product->sku,
+                'slug' => $product->slug,
                 'brand' => $product->brand,
                 'category' => $product->category?->name,
+                'image' => $firstImage,
                 'stock' => (int) $product->stock,
                 'low_stock_threshold' => (int) $product->low_stock_threshold,
                 'stock_status' => $status,
-                'variants_count' => $product->variants->count(),
-                'variants' => $product->variants->map(fn (ProductVariant $v): array => [
+                'variants_count' => $summaryMode ? (int) ($product->variants_count ?? 0) : $product->variants->count(),
+                'variants' => $summaryMode ? [] : $product->variants->map(fn (ProductVariant $v): array => [
                     'id' => $v->id,
                     'sku' => $v->sku,
                     'attributes' => $v->attributes,
@@ -107,6 +131,11 @@ class InventoryController extends BaseController
 
         return $this->success([
             'items' => $items,
+            'summary' => [
+                'total_skus' => (int) ($totals?->total_skus ?? $paginator->total()),
+                'low_stock' => (int) ($totals?->low_stock ?? 0),
+                'out_of_stock' => (int) ($totals?->out_of_stock ?? 0),
+            ],
             'pagination' => [
                 'current_page' => $paginator->currentPage(),
                 'last_page' => $paginator->lastPage(),

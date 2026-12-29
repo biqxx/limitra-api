@@ -257,9 +257,9 @@ class ProductSearchService
 
             if ($includeAdminFields) {
                 $searchQuery->orWhereRaw('products.slug ILIKE ?', [$contains]);
-            } else {
-                $searchQuery->orWhereRaw('products.description ILIKE ?', [$contains]);
             }
+            // Note: products.description is already indexed inside products.search_vector (GIN).
+            // Avoid leading-wildcard ILIKE on description so Postgres uses GIN indexes instead of a full seq scan.
 
             $searchQuery->orWhereRaw(
                 "(websearch_to_tsquery('english', ?) <> ''::tsquery AND products.search_vector @@ websearch_to_tsquery('english', ?))",
@@ -287,8 +287,6 @@ class ProductSearchService
 
                             if ($includeAdminFields) {
                                 $tokenMatch->orWhereRaw('products.slug ILIKE ?', [$tokenLike]);
-                            } else {
-                                $tokenMatch->orWhereRaw('products.description ILIKE ?', [$tokenLike]);
                             }
 
                             if ($hasTrgm && mb_strlen($token) >= 3) {

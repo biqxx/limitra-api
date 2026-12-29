@@ -667,118 +667,137 @@ class ProductController extends BaseController
                 'categories' => [],
                 'products' => [],
                 'popular_terms' => [],
-            ]);
+            ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
         }
 
-        $categories = $this->search->applyCategorySearch(Category::query(), $query)
-            ->limit(4)
-            ->get(['id', 'name', 'slug']);
+        $ttl = (int) config('catalog.search_cache_ttl', 120);
+        $data = $this->catalogCache->rememberProducts('suggestions', ['q' => mb_strtolower($query)], function () use ($query): array {
+            $categories = $this->search->applyCategorySearch(Category::query(), $query)
+                ->limit(4)
+                ->get(['id', 'name', 'slug']);
 
-        $matchedProducts = $this->search->applyProductSearch(
-            Product::query()
-                ->with(['category:id,name,slug', 'productImages'])
-                ->where('status', 'active'),
-            $query,
-            includeAdminFields: false,
-            applyRelevanceOrder: true,
-        )
-            ->orderBy('is_featured', 'desc')
-            ->orderBy('id', 'desc')
-            ->limit(6)
-            ->get([
-                'id',
-                'category_id',
-                'name',
-                'slug',
-                'price',
-                'compare_at_price',
-                'discount_starts_at',
-                'discount_ends_at',
-                'brand',
-                'average_rating',
-                'images',
-            ]);
+            $matchedProducts = $this->search->applyProductSearch(
+                Product::query()
+                    ->with(['category:id,name,slug', 'productImages'])
+                    ->where('status', 'active'),
+                $query,
+                includeAdminFields: false,
+                applyRelevanceOrder: true,
+            )
+                ->orderBy('is_featured', 'desc')
+                ->orderBy('id', 'desc')
+                ->limit(6)
+                ->get([
+                    'id',
+                    'category_id',
+                    'name',
+                    'slug',
+                    'price',
+                    'compare_at_price',
+                    'discount_starts_at',
+                    'discount_ends_at',
+                    'brand',
+                    'average_rating',
+                    'images',
+                ]);
 
-        $products = $matchedProducts->map(function (Product $p): array {
-            $firstRelationImage = $p->productImages->first()?->path;
-            $firstArrayImage = is_array($p->images) ? ($p->images[0] ?? null) : null;
-            $fallbackImage = is_string($firstArrayImage)
-                ? $firstArrayImage
-                : ($firstArrayImage['url'] ?? $firstArrayImage['path'] ?? null);
+            $products = $matchedProducts->map(function (Product $p): array {
+                $firstRelationImage = $p->productImages->first()?->path;
+                $firstArrayImage = is_array($p->images) ? ($p->images[0] ?? null) : null;
+                $fallbackImage = is_string($firstArrayImage)
+                    ? $firstArrayImage
+                    : ($firstArrayImage['url'] ?? $firstArrayImage['path'] ?? null);
+
+                return [
+                    'id' => $p->id,
+                    'name' => $p->name,
+                    'slug' => $p->slug,
+                    'price' => $p->effectivePrice(),
+                    'compare_at_price' => $p->effectiveCompareAtPrice(),
+                    'discount_active' => $p->hasActiveDiscount(),
+                    'discount_percentage' => $p->discountPercentage(),
+                    'brand' => $p->brand,
+                    'average_rating' => $p->average_rating,
+                    'image' => $firstRelationImage ?: $fallbackImage,
+                    'category' => $p->category?->slug,
+                    'category_name' => $p->category?->name,
+                ];
+            })->values()->all();
+
+            $terms = $matchedProducts->pluck('name')
+                ->map(fn ($n) => Str::limit($n, 40))
+                ->unique()
+                ->take(5)
+                ->values()
+                ->all();
 
             return [
-                'id' => $p->id,
-                'name' => $p->name,
-                'slug' => $p->slug,
-                'price' => $p->effectivePrice(),
-                'compare_at_price' => $p->effectiveCompareAtPrice(),
-                'discount_active' => $p->hasActiveDiscount(),
-                'discount_percentage' => $p->discountPercentage(),
-                'brand' => $p->brand,
-                'average_rating' => $p->average_rating,
-                'image' => $firstRelationImage ?: $fallbackImage,
-                'category' => $p->category?->slug,
-                'category_name' => $p->category?->name,
+                'query' => $query,
+                'categories' => $categories->toArray(),
+                'products' => $products,
+                'popular_terms' => $terms,
             ];
-        });
+        }, $ttl);
 
-        $terms = $matchedProducts->pluck('name')
-            ->map(fn ($n) => Str::limit($n, 40))
-            ->unique()
-            ->take(5)
-            ->values();
-
-        return $this->success([
-            'query' => $query,
-            'categories' => $categories,
-            'products' => $products,
-            'popular_terms' => $terms,
-        ]);
+        return $this->success($data)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
-    public function related(Product $product): JsonResponse
+    public function related(Request $request, Product $product): JsonResponse
     {
-        $query = Product::query()
-            ->with(['category.image', 'subcategory.image', 'productImages', 'variants'])
-            ->where('status', 'active')
-            ->where('id', '!=', $product->id);
+        $data = $this->catalogCache->rememberProducts('related', ['id' => $product->id], function () use ($request, $product): array {
+            $query = Product::query()
+                ->with(['category', 'subcategory', 'productImages'])
+                ->withCount('variants')
+                ->where('status', 'active')
+                ->where('id', '!=', $product->id);
 
-        if ($product->subcategory_id) {
-            $query->where('subcategory_id', $product->subcategory_id);
-        } elseif ($product->category_id) {
-            $query->where('category_id', $product->category_id);
-        }
+            if ($product->subcategory_id) {
+                $query->where('subcategory_id', $product->subcategory_id);
+            } elseif ($product->category_id) {
+                $query->where('category_id', $product->category_id);
+            }
 
-        $related = $query->limit(8)->get();
+            $related = $query->limit(8)->get();
 
-        return $this->success([
-            'items' => ProductResource::collection($related),
-        ]);
+            return [
+                'items' => ProductResource::collection($related)->resolve($request),
+            ];
+        }, 600);
+
+        return $this->success($data)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
-    public function alternatives(Product $product): JsonResponse
+    public function alternatives(Request $request, Product $product): JsonResponse
     {
-        $price = (float) $product->price;
-        $min = $price * 0.70;
-        $max = $price * 1.30;
+        $data = $this->catalogCache->rememberProducts('alternatives', ['id' => $product->id], function () use ($request, $product): array {
+            $price = (float) $product->price;
+            $min = $price * 0.70;
+            $max = $price * 1.30;
 
-        $query = Product::query()
-            ->with(['category.image', 'subcategory.image', 'productImages', 'variants'])
-            ->where('status', 'active')
-            ->where('id', '!=', $product->id);
+            $query = Product::query()
+                ->with(['category', 'subcategory', 'productImages'])
+                ->withCount('variants')
+                ->where('status', 'active')
+                ->where('id', '!=', $product->id);
 
-        if ($product->category_id) {
-            $query->where('category_id', $product->category_id);
-        }
+            if ($product->category_id) {
+                $query->where('category_id', $product->category_id);
+            }
 
-        $alternatives = $query->whereBetween('price', [$min, $max])
-            ->orderByRaw('ABS(price - ?)', [$price])
-            ->limit(8)
-            ->get();
+            $alternatives = $query->whereBetween('price', [$min, $max])
+                ->orderByRaw('ABS(price - ?)', [$price])
+                ->limit(8)
+                ->get();
 
-        return $this->success([
-            'items' => ProductResource::collection($alternatives),
-        ]);
+            return [
+                'items' => ProductResource::collection($alternatives)->resolve($request),
+            ];
+        }, 600);
+
+        return $this->success($data)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     private function resolveSort(Request $request): array

@@ -31,6 +31,16 @@ class ProductController extends BaseController
         'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown',
     ];
 
+    private const SUMMARY_LIST_RELATIONS = [
+        'category:id,name,slug',
+        'subcategory:id,name,slug',
+        'creator:id,username,email,role',
+        'creator.profile:id,user_id,first_name,middle_name,last_name',
+        'productImages',
+        'commissionOverrides',
+        'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown',
+    ];
+
     private const DETAIL_RELATIONS = [
         'category.image',
         'subcategory.image',
@@ -65,16 +75,31 @@ class ProductController extends BaseController
             'sort_dir' => ['sometimes', 'in:asc,desc'],
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'between:1,100'],
+            'summary' => ['sometimes', 'boolean'],
+            'ids' => ['sometimes'],
         ]);
 
+        $ids = [];
+        if ($request->filled('ids')) {
+            $rawIds = $request->input('ids');
+            $rawList = is_array($rawIds) ? $rawIds : explode(',', (string) $rawIds);
+            $ids = array_slice(
+                array_values(array_unique(array_filter(array_map('intval', $rawList), static fn (int $id): bool => $id > 0))),
+                0,
+                100,
+            );
+        }
+
+        $summary = $request->boolean('summary');
         $search = isset($data['q']) ? trim((string) $data['q']) : '';
         $requestedSortBy = $data['sort_by'] ?? null;
         $useRelevanceSort = $search !== '' && ($requestedSortBy === null || $requestedSortBy === 'relevance');
         $sortBy = ($requestedSortBy === null || $requestedSortBy === 'relevance') ? 'created_at' : $requestedSortBy;
         $sortDir = $data['sort_dir'] ?? 'desc';
         $products = Product::query()
-            ->with(self::LIST_RELATIONS)
+            ->with($summary ? self::SUMMARY_LIST_RELATIONS : self::LIST_RELATIONS)
             ->withCount(['variants', 'sources'])
+            ->when($ids !== [], fn ($query) => $query->whereIn('id', $ids))
             ->when(($data['trashed'] ?? 'without') === 'with', fn ($query) => $query->withTrashed())
             ->when(($data['trashed'] ?? 'without') === 'only', fn ($query) => $query->onlyTrashed())
             ->when($search !== '', fn ($query) => $this->search->applyProductSearch(

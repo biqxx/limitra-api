@@ -18,32 +18,36 @@ class AdminDashboardController extends BaseController
 {
     public function dashboard(Request $request): JsonResponse
     {
-        $ordersCount = Order::query()->count();
-        $totalRevenue = Order::query()
-            ->where('payment_status', 'paid')
-            ->sum(DB::raw('COALESCE(total_amount, 0) + COALESCE(credit_total, 0)'));
-        $customersCount = User::query()->where('role', 'user')->count();
-        $productsCount = Product::query()->where('status', 'active')->count();
-        $lowStockCount = Product::query()->where('status', 'active')->where('stock', '<=', 5)->count();
+        $payload = Cache::remember('admin:dashboard:metrics:v1', 60, function (): array {
+            $ordersCount = Order::query()->count();
+            $totalRevenue = Order::query()
+                ->where('payment_status', 'paid')
+                ->sum(DB::raw('COALESCE(total_amount, 0) + COALESCE(credit_total, 0)'));
+            $customersCount = User::query()->where('role', 'user')->count();
+            $productsCount = Product::query()->where('status', 'active')->count();
+            $lowStockCount = Product::query()->where('status', 'active')->where('stock', '<=', 5)->count();
 
-        $pendingApplications = AffiliateApplication::query()->where('status', 'pending')->count();
-        $pendingWithdrawals = AffiliateWithdrawal::query()->where('status', 'pending')->count();
-        $pendingReturns = ReturnRequest::query()->where('status', 'pending')->count();
+            $pendingApplications = AffiliateApplication::query()->where('status', 'pending')->count();
+            $pendingWithdrawals = AffiliateWithdrawal::query()->where('status', 'pending')->count();
+            $pendingReturns = ReturnRequest::query()->where('status', 'pending')->count();
 
-        return $this->success([
-            'metrics' => [
-                'total_orders' => $ordersCount,
-                'total_revenue' => number_format((float) $totalRevenue, 2, '.', ''),
-                'total_customers' => $customersCount,
-                'active_products' => $productsCount,
-                'low_stock_products' => $lowStockCount,
-            ],
-            'pending_actions' => [
-                'affiliate_applications' => $pendingApplications,
-                'affiliate_withdrawals' => $pendingWithdrawals,
-                'return_requests' => $pendingReturns,
-            ],
-        ], 'Admin dashboard metrics retrieved.');
+            return [
+                'metrics' => [
+                    'total_orders' => $ordersCount,
+                    'total_revenue' => number_format((float) $totalRevenue, 2, '.', ''),
+                    'total_customers' => $customersCount,
+                    'active_products' => $productsCount,
+                    'low_stock_products' => $lowStockCount,
+                ],
+                'pending_actions' => [
+                    'affiliate_applications' => $pendingApplications,
+                    'affiliate_withdrawals' => $pendingWithdrawals,
+                    'return_requests' => $pendingReturns,
+                ],
+            ];
+        });
+
+        return $this->success($payload, 'Admin dashboard metrics retrieved.');
     }
 
     public function health(Request $request): JsonResponse

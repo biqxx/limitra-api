@@ -24,7 +24,9 @@ class MicrostoreAdminController extends BaseController
         $query = Microstore::query()->with('user:id,username,email')->latest('id');
 
         $storeType = $request->route('storeType') ?? $request->input('type');
+        $baseQuery = Microstore::query();
         if (in_array($storeType, ['microstore', 'celebrity'], true)) {
+            $baseQuery->where('type', $storeType);
             $query->where('type', $storeType);
         }
 
@@ -33,7 +35,12 @@ class MicrostoreAdminController extends BaseController
         }
 
         if ($request->filled('moderation_status')) {
-            $query->where('moderation_status', (string) $request->input('moderation_status'));
+            $modStatus = (string) $request->input('moderation_status');
+            if ($modStatus === 'pending') {
+                $query->whereIn('moderation_status', ['pending', 'pending_review']);
+            } else {
+                $query->where('moderation_status', $modStatus);
+            }
         }
 
         if ($request->has('featured')) {
@@ -41,17 +48,35 @@ class MicrostoreAdminController extends BaseController
         }
 
         if ($request->filled('search')) {
-            $search = (string) $request->input('search');
+            $search = strtolower(trim((string) $request->input('search')));
             $query->where(function ($q) use ($search): void {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('slug', 'like', "%{$search}%");
+                $q->whereRaw('LOWER(name) LIKE ?', ["%{$search}%"])
+                    ->orWhereRaw('LOWER(slug) LIKE ?', ["%{$search}%"])
+                    ->orWhereHas('user', function ($uq) use ($search): void {
+                        $uq->whereRaw('LOWER(username) LIKE ?', ["%{$search}%"])
+                            ->orWhereRaw('LOWER(email) LIKE ?', ["%{$search}%"]);
+                    });
             });
         }
 
-        $paginator = $query->paginate($request->integer('per_page', 20));
+        $summaryRow = (clone $baseQuery)->selectRaw(
+            "COUNT(*) AS total,
+             SUM(CASE WHEN status = 'active' AND moderation_status = 'approved' THEN 1 ELSE 0 END) AS active,
+             SUM(CASE WHEN moderation_status IN ('pending', 'pending_review') THEN 1 ELSE 0 END) AS pending,
+             SUM(CASE WHEN is_featured = true THEN 1 ELSE 0 END) AS featured"
+        )->first();
+
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+        $paginator = $query->paginate($perPage);
 
         return $this->success([
             'items' => $paginator->getCollection()->each(fn (Microstore $store) => $store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS)),
+            'summary' => [
+                'total' => (int) ($summaryRow->total ?? 0),
+                'active' => (int) ($summaryRow->active ?? 0),
+                'pending' => (int) ($summaryRow->pending ?? 0),
+                'featured' => (int) ($summaryRow->featured ?? 0),
+            ],
             'pagination' => [
                 'current_page' => $paginator->currentPage(),
                 'per_page' => $paginator->perPage(),

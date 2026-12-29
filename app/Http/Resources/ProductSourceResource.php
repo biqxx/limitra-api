@@ -28,7 +28,9 @@ class ProductSourceResource extends JsonResource
             'restriction_status' => $this->restriction_status,
             'validation_status' => $this->validation_status,
             'final_price_ngn' => $this->final_price_ngn,
-            'variants' => $this->variants ?? [],
+            'variants' => $request->is('api/v1/admin/sourcing/imports') && ! $request->boolean('include_variants')
+                ? []
+                : ($this->variants ?? []),
             'data_quality' => data_get($this->source_snapshot, 'data_quality', []),
             'supplier_warnings' => data_get($this->source_snapshot, 'warnings', []),
             'cost_breakdown' => $this->cost_breakdown ?? [],

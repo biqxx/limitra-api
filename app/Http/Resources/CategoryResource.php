@@ -16,6 +16,7 @@ class CategoryResource extends JsonResource
             'slug' => $this->slug,
             'description' => $this->description,
             'icon' => $this->icon,
+            'banner_color' => $this->banner_color,
             'sort_order' => $this->sort_order,
             'profit_markup_basis_points' => $this->profit_markup_basis_points,
             'profit_markup_percentage' => $this->profit_markup_basis_points !== null

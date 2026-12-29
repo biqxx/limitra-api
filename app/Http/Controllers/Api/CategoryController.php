@@ -117,6 +117,7 @@ class CategoryController extends BaseController
             'slug' => ['nullable', 'string', 'max:255', 'unique:categories,slug'],
             'description' => ['nullable', 'string'],
             'icon' => ['nullable', 'string', 'max:100'],
+            'banner_color' => ['nullable', 'string', Rule::in(Category::BANNER_COLORS)],
             'sort_order' => ['nullable', 'integer', 'between:0,32767'],
             'profit_markup_basis_points' => ['nullable', 'integer', 'between:0,100000'],
             'age_gated' => ['nullable', 'boolean'],
@@ -126,6 +127,7 @@ class CategoryController extends BaseController
         $data['slug'] = $data['slug'] ?? $this->uniqueSlug($data['name']);
 
         $category = Category::create($data);
+        $this->catalogCache->invalidateCategories();
 
         return $this->success(new CategoryResource($category), 'Category created.', 201);
     }
@@ -199,6 +201,7 @@ class CategoryController extends BaseController
             'slug' => ['sometimes', 'required', 'string', 'max:255', Rule::unique('categories', 'slug')->ignore($category)],
             'description' => ['nullable', 'string'],
             'icon' => ['nullable', 'string', 'max:100'],
+            'banner_color' => ['nullable', 'string', Rule::in(Category::BANNER_COLORS)],
             'sort_order' => ['sometimes', 'required', 'integer', 'between:0,32767'],
             'profit_markup_basis_points' => ['nullable', 'integer', 'between:0,100000'],
             'age_gated' => ['sometimes', 'required', 'boolean'],
@@ -215,6 +218,7 @@ class CategoryController extends BaseController
         $originalParentId = $category->parent_id === null ? null : (int) $category->parent_id;
 
         $category->update($data);
+        $this->catalogCache->invalidateCategories();
 
         $newMarkup = $category->profit_markup_basis_points === null
             ? null
@@ -273,6 +277,7 @@ class CategoryController extends BaseController
         }
 
         $category->delete();
+        $this->catalogCache->invalidateCategories();
 
         return $this->success(message: 'Category deleted.');
     }

@@ -16,12 +16,25 @@ class Category extends Model
     /** @use HasFactory<CategoryFactory> */
     use HasFactory;
 
+    public const BANNER_COLORS = [
+        'sky',
+        'peach',
+        'mint',
+        'lavender',
+        'blush',
+        'rose',
+        'amber',
+        'teal',
+        'slate',
+    ];
+
     protected $fillable = [
         'parent_id',
         'name',
         'slug',
         'description',
         'icon',
+        'banner_color',
         'sort_order',
         'profit_markup_basis_points',
         'age_gated',

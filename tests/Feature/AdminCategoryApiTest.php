@@ -138,6 +138,43 @@ class AdminCategoryApiTest extends TestCase
         ]);
     }
 
+    public function test_admin_can_customize_category_banner_color_with_light_palette(): void
+    {
+        $admin = User::factory()->admin()->create();
+
+        $created = $this->actingAs($admin, 'api')
+            ->postJson('/api/v1/categories', [
+                'name' => 'Beauty & Personal Care',
+                'banner_color' => 'blush',
+                'active' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.banner_color', 'blush');
+
+        $categoryId = $created->json('data.id');
+
+        $this->actingAs($admin, 'api')
+            ->patchJson("/api/v1/categories/{$categoryId}", [
+                'banner_color' => 'lavender',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.banner_color', 'lavender');
+
+        $this->actingAs($admin, 'api')
+            ->patchJson("/api/v1/categories/{$categoryId}", [
+                'banner_color' => null,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.banner_color', null);
+
+        $this->actingAs($admin, 'api')
+            ->patchJson("/api/v1/categories/{$categoryId}", [
+                'banner_color' => 'neon-green',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['banner_color']);
+    }
+
     private function category(array $attributes): Category
     {
         return Category::query()->create(array_merge([

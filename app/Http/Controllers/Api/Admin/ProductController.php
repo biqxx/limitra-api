@@ -28,7 +28,8 @@ class ProductController extends BaseController
         'productImages',
         'variants',
         'commissionOverrides',
-        'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown',
+        'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown,product_sources.last_synced_at',
+        'latestUpdateQueueItem',
     ];
 
     private const SUMMARY_LIST_RELATIONS = [
@@ -38,7 +39,8 @@ class ProductController extends BaseController
         'creator.profile:id,user_id,first_name,middle_name,last_name',
         'productImages',
         'commissionOverrides',
-        'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown',
+        'latestSource:product_sources.id,product_sources.product_id,product_sources.cost_breakdown,product_sources.last_synced_at',
+        'latestUpdateQueueItem',
     ];
 
     private const DETAIL_RELATIONS = [
@@ -52,6 +54,7 @@ class ProductController extends BaseController
         'commissionOverrides',
         'sources.currentPriceQuote',
         'sources.approvedPriceQuote',
+        'latestUpdateQueueItem',
     ];
 
     public function __construct(

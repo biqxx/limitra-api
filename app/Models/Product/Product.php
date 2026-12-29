@@ -242,6 +242,16 @@ class Product extends Model
         return $this->hasOne(ProductSource::class)->latestOfMany('id');
     }
 
+    public function updateQueueItems(): HasMany
+    {
+        return $this->hasMany(ProductUpdateQueueItem::class)->orderByDesc('id');
+    }
+
+    public function latestUpdateQueueItem(): HasOne
+    {
+        return $this->hasOne(ProductUpdateQueueItem::class)->latestOfMany('id');
+    }
+
     public function reviews(): HasMany
     {
         return $this->hasMany(Review::class);

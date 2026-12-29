@@ -221,6 +221,92 @@ class SupplierProductImportService
     }
 
     /**
+     * Refresh supplier pricing, availability, and variants on an existing sourced product
+     * while preserving admin-edited catalog metadata (title, description, category, images).
+     *
+     * @param  array<string, mixed>  $supplierProduct
+     */
+    public function applySupplierRefresh(ProductSource $source, array $supplierProduct, User $admin): ProductSource
+    {
+        $product = $source->product;
+        if (! $product) {
+            throw new UnexpectedValueException('The queued supplier source is no longer attached to a product.');
+        }
+
+        $existingSnapshot = is_array($source->source_snapshot) ? $source->source_snapshot : [];
+        $weightLb = isset($supplierProduct['weight_lb']) && is_numeric($supplierProduct['weight_lb']) && (float) $supplierProduct['weight_lb'] > 0
+            ? (float) $supplierProduct['weight_lb']
+            : ($source->weight_lb !== null && (float) $source->weight_lb > 0 ? (float) $source->weight_lb : null);
+
+        $deliveryMin = isset($supplierProduct['us_delivery_days_min']) && is_numeric($supplierProduct['us_delivery_days_min']) && (int) $supplierProduct['us_delivery_days_min'] > 0
+            ? (int) $supplierProduct['us_delivery_days_min']
+            : $source->delivery_days_min;
+        $deliveryMax = isset($supplierProduct['us_delivery_days_max']) && is_numeric($supplierProduct['us_delivery_days_max']) && (int) $supplierProduct['us_delivery_days_max'] > 0
+            ? (int) $supplierProduct['us_delivery_days_max']
+            : $source->delivery_days_max;
+
+        $mergedSnapshot = array_merge($existingSnapshot, [
+            'supplier' => $source->supplier,
+            'supplier_id' => $source->external_product_id,
+            'price' => $supplierProduct['price'] ?? $source->supplier_price,
+            'original_price' => $supplierProduct['original_price'] ?? ($existingSnapshot['original_price'] ?? null),
+            'currency' => strtoupper(trim((string) ($supplierProduct['currency'] ?? $source->supplier_currency ?? 'USD'))),
+            'available' => array_key_exists('available', $supplierProduct) ? (bool) $supplierProduct['available'] : $source->available,
+            'weight_lb' => $weightLb,
+            'us_delivery_days_min' => $deliveryMin,
+            'us_delivery_days_max' => $deliveryMax,
+        ]);
+
+        if (! empty($supplierProduct['variants']) && is_array($supplierProduct['variants'])) {
+            $mergedSnapshot['variants'] = $supplierProduct['variants'];
+        }
+
+        $preparedQuote = $this->pricing->prepareQuote($mergedSnapshot, [
+            'name' => $product->name,
+            'description' => $product->description,
+            'category_id' => $product->category_id,
+            'subcategory_id' => $product->subcategory_id,
+        ]);
+
+        return DB::transaction(function () use ($source, $product, $mergedSnapshot, $preparedQuote, $weightLb, $deliveryMin, $deliveryMax, $admin): ProductSource {
+            $variantsInput = ! empty($mergedSnapshot['variants']) && is_array($mergedSnapshot['variants'])
+                ? $mergedSnapshot['variants']
+                : [];
+            $syncedVariants = $variantsInput !== []
+                ? $this->syncProductVariants($product, $variantsInput, $source->supplier, $source->external_product_id, $mergedSnapshot, $preparedQuote)
+                : ($source->variants ?? []);
+
+            $source->forceFill([
+                'supplier_price' => $mergedSnapshot['price'] ?? $source->supplier_price,
+                'supplier_currency' => $mergedSnapshot['currency'] ?? $source->supplier_currency,
+                'available' => (bool) ($mergedSnapshot['available'] ?? true),
+                'weight_lb' => $weightLb,
+                'delivery_days_min' => $deliveryMin,
+                'delivery_days_max' => $deliveryMax,
+                'variants' => $syncedVariants,
+                'source_snapshot' => $mergedSnapshot,
+                'last_synced_at' => now(),
+            ])->save();
+
+            $quote = $this->pricing->storeQuote($source, $preparedQuote, $admin);
+
+            if ($product->status === 'active'
+                && $quote->status === 'proposed'
+                && (float) ($quote->proposed_price_ngn ?? 0) > 0) {
+                $this->pricing->approve($source, $admin, $quote->id);
+            }
+
+            $product->recordEditor($admin->id);
+            $product->forceFill([
+                'updated_by' => $product->updated_by,
+                'updated_at' => now(),
+            ])->save();
+
+            return $source->fresh(['product.variants', 'currentPriceQuote', 'approvedPriceQuote']);
+        });
+    }
+
+    /**
      * @param  array<string, mixed>  $supplierProduct
      * @return array<int, string>
      */

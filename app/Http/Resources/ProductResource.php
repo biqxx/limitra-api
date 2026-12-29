@@ -120,6 +120,18 @@ class ProductResource extends JsonResource
                 ],
             ),
             'updated_by' => $this->when($isAdminContext, $this->updated_by ?? []),  // array of user IDs
+            'latest_update_queue_item' => $this->when(
+                $isAdminContext && $this->relationLoaded('latestUpdateQueueItem') && $this->latestUpdateQueueItem !== null,
+                fn () => [
+                    'id' => $this->latestUpdateQueueItem->id,
+                    'status' => $this->latestUpdateQueueItem->status,
+                    'attempts' => $this->latestUpdateQueueItem->attempts,
+                    'error_message' => $this->latestUpdateQueueItem->error_message,
+                    'requested_at' => $this->latestUpdateQueueItem->requested_at,
+                    'started_at' => $this->latestUpdateQueueItem->started_at,
+                    'completed_at' => $this->latestUpdateQueueItem->completed_at,
+                ],
+            ),
 
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,

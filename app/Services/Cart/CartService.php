@@ -155,8 +155,16 @@ class CartService
                 throw ValidationException::withMessages(['selected_options' => ['The selected options do not match the variant.']]);
             }
             $selectedOptions = $variantOptions;
-        } elseif ($product->variants()->where('status', 'active')->exists()) {
-            throw ValidationException::withMessages(['variant_id' => ['A variant is required for this product.']]);
+        } else {
+            $variant = $product->variants()
+                ->where('status', 'active')
+                ->orderByRaw('CASE WHEN stock > 0 THEN 0 ELSE 1 END')
+                ->orderBy('id')
+                ->first();
+
+            if ($variant) {
+                $selectedOptions = $this->canonicalize($variant->attributes ?? []);
+            }
         }
 
         return [

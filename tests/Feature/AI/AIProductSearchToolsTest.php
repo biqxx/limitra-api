@@ -6,11 +6,13 @@ use App\AI\AgentService;
 use App\AI\Contracts\AgentDriver;
 use App\AI\Data\AgentResponse;
 use App\AI\Data\ToolContext;
+use App\AI\Tools\GetProductDetailsTool;
 use App\AI\Tools\GetProductRecommendationsTool;
 use App\AI\Tools\SearchProductsTool;
 use App\Models\AI\Conversation;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
+use App\Models\Product\ProductSpecification;
 use App\Models\Product\ProductVariant;
 use App\Services\Catalog\ProductSearchService;
 use Illuminate\Database\Eloquent\Builder;
@@ -82,8 +84,70 @@ class AIProductSearchToolsTest extends TestCase
         $this->assertCount(25, $results);
         $this->assertArrayHasKey('description_excerpt', $results[0]);
         $this->assertArrayHasKey('signals', $results[0]);
-        $this->assertArrayHasKey('order_count', $results[0]['signals']);
+        $this->assertArrayHasKey('popular', $results[0]['signals']);
         $this->assertArrayHasKey('in_user_history', $results[0]['signals']);
+        $this->assertArrayNotHasKey('stock', $results[0]);
+        $this->assertArrayNotHasKey('sku', $results[0]);
+        $this->assertArrayNotHasKey('uploaded_by', $results[0]);
+        $this->assertArrayNotHasKey('order_count', $results[0]['signals']);
+        $this->assertArrayNotHasKey('cart_count', $results[0]['signals']);
+        $this->assertArrayNotHasKey('favourite_count', $results[0]['signals']);
+    }
+
+    public function test_ai_product_tools_strip_internal_fields_and_specs(): void
+    {
+        $category = Category::create(['name' => 'Phones', 'slug' => 'phones']);
+        $product = Product::create([
+            'category_id' => $category->id,
+            'name' => 'Limitra Clean Phone',
+            'slug' => 'limitra-clean-phone',
+            'sku' => 'INTERNAL-SKU-99',
+            'brand' => 'Limitra',
+            'description' => "Bright OLED screen with all-day battery.\nUploaded by: Admin Jane\nStock: 42",
+            'price' => 250000,
+            'stock' => 42,
+            'status' => 'active',
+        ]);
+        ProductVariant::create([
+            'product_id' => $product->id,
+            'sku' => 'INTERNAL-VAR-SKU',
+            'attributes' => ['color' => 'Black', 'storage' => '128GB'],
+            'price' => 250000,
+            'stock' => 17,
+            'status' => 'active',
+        ]);
+        ProductSpecification::create([
+            'product_id' => $product->id,
+            'group' => 'Display',
+            'name' => 'Screen Size',
+            'value' => '6.5 inch',
+        ]);
+        ProductSpecification::create([
+            'product_id' => $product->id,
+            'group' => 'Internal',
+            'name' => 'Uploaded By',
+            'value' => 'staff@limitra.com.ng',
+        ]);
+        ProductSpecification::create([
+            'product_id' => $product->id,
+            'group' => 'Inventory',
+            'name' => 'Stock Count',
+            'value' => '42',
+        ]);
+
+        $details = app(GetProductDetailsTool::class)->execute(['product_id' => $product->id], new ToolContext(null, 1, 'web'));
+
+        $this->assertArrayNotHasKey('stock', $details);
+        $this->assertArrayNotHasKey('sku', $details);
+        $this->assertArrayNotHasKey('uploaded_by', $details);
+        $this->assertTrue($details['in_stock']);
+        $this->assertStringNotContainsString('Admin Jane', (string) $details['description']);
+        $this->assertStringNotContainsString('Stock: 42', (string) $details['description']);
+        $this->assertCount(1, $details['specifications']);
+        $this->assertSame('Screen Size', $details['specifications'][0]['name']);
+        $this->assertArrayNotHasKey('stock', $details['variants'][0]);
+        $this->assertArrayNotHasKey('sku', $details['variants'][0]);
+        $this->assertTrue($details['variants'][0]['in_stock']);
     }
 
     public function test_get_product_recommendations_matches_fuzzy_fields_categories_and_variant_stock_while_excluding_inactive(): void
@@ -133,8 +197,10 @@ class AIProductSearchToolsTest extends TestCase
         $this->assertSame('samsung-galaxy-s24-ultra', $multiWordResult['products'][0]['slug']);
         $this->assertSame('Samsung', $multiWordResult['products'][0]['brand']);
         $this->assertSame('https://cdn.example.com/s24.jpg', $multiWordResult['products'][0]['image_url']);
-        $this->assertArrayHasKey('order_count', $multiWordResult['products'][0]['signals']);
+        $this->assertArrayHasKey('popular', $multiWordResult['products'][0]['signals']);
         $this->assertArrayHasKey('in_user_history', $multiWordResult['products'][0]['signals']);
+        $this->assertArrayNotHasKey('stock', $multiWordResult['products'][0]);
+        $this->assertArrayNotHasKey('order_count', $multiWordResult['products'][0]['signals']);
 
         // Category match finds the product even though "smartphones" is not in the product title.
         $categoryResult = $tool->execute(['query' => 'smartphones'], $context);

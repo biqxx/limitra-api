@@ -4,6 +4,7 @@ namespace App\AI\Tools;
 
 use App\AI\Contracts\Tool;
 use App\AI\Data\ToolContext;
+use App\AI\Support\AiProductSanitizer;
 use App\Models\Analytics\CartEvent;
 use App\Models\Cart\CartItem;
 use App\Models\Cart\Favorite;
@@ -11,7 +12,6 @@ use App\Models\Order\OrderItem;
 use App\Models\Product\Product;
 use App\Services\Catalog\ProductSearchService;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Str;
 
 class SearchProductsTool implements Tool
 {
@@ -31,18 +31,18 @@ class SearchProductsTool implements Tool
     {
         return [
             'name' => $this->getName(),
-            'description' => 'Unified smart product search returning up to 25 best-matching active products ranked by fuzzy/full-text relevance (name, description, brand, SKU, category, subcategory, specs, variants) blended with sales, cart/favourite popularity, and the user\'s personal history. Call once, review the 25 candidates carefully, and recommend the best 3 (maximum 5) to the customer. Always end your final reply with [[PRODUCT_IDS:id1,id2,id3]] (prefer 3, max 5) or [[PRODUCT_IDS:none]] if asking a clarifying question.',
+            'description' => 'Unified smart product search returning up to 25 best-matching active products ranked by fuzzy/full-text relevance (name, description, brand, category, subcategory, specs, variants) blended with popularity and the user\'s personal history. Call once, review the 25 candidates carefully, and recommend the best 3 (maximum 5) to the customer. Always end your final reply with [[PRODUCT_IDS:id1,id2,id3]] (prefer 3, max 5) or [[PRODUCT_IDS:none]] if asking a clarifying question.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
-                    'query' => ['type' => 'string', 'description' => 'Keyword(s) matching product name, description, brand, SKU, category, specifications, or variants. Fuzzy matching handles typos and partial names.'],
+                    'query' => ['type' => 'string', 'description' => 'Keyword(s) matching product name, description, brand, category, specifications, or variants. Fuzzy matching handles typos and partial names.'],
                     'category' => ['type' => 'string', 'description' => 'Category or subcategory name or slug (e.g. "smartphones", "fashion", "wigs")'],
                     'brand' => ['type' => 'string', 'description' => 'Brand name (e.g. "Apple", "Samsung", "JBL", "Nike")'],
                     'min_price' => ['type' => 'number', 'description' => 'Minimum price in NGN'],
                     'max_price' => ['type' => 'number', 'description' => 'Maximum price in NGN'],
                     'specification' => ['type' => 'string', 'description' => 'Specification name or value (e.g. "256GB", "OLED", "cotton", "5000mAh")'],
-                    'variant' => ['type' => 'string', 'description' => 'Variant attribute or SKU (e.g. color like "black", size like "XL" or "42", storage like "128GB")'],
-                    'in_stock_only' => ['type' => 'boolean', 'description' => 'Only include products/variants with available stock (default true)'],
+                    'variant' => ['type' => 'string', 'description' => 'Variant attribute (e.g. color like "black", size like "XL" or "42", storage like "128GB")'],
+                    'in_stock_only' => ['type' => 'boolean', 'description' => 'Only include currently available products (default true)'],
                     'sort' => [
                         'type' => 'string',
                         'enum' => ['relevance', 'price_asc', 'price_desc', 'rating', 'newest'],
@@ -293,43 +293,20 @@ class SearchProductsTool implements Tool
             'price' => (float) $p->effectivePrice(),
             'compare_at_price' => $p->effectiveCompareAtPrice() !== null ? (float) $p->effectiveCompareAtPrice() : null,
             'discount_percentage' => $p->discountPercentage(),
-            'stock' => (int) $p->stock,
+            'in_stock' => (int) $p->stock > 0 || $p->variants->contains(fn ($v): bool => (int) $v->stock > 0),
             'average_rating' => (float) $p->average_rating,
             'review_count' => (int) ($p->review_count ?? 0),
             'category' => $p->category?->name,
             'subcategory' => $p->subcategory?->name,
             'image_url' => $this->primaryImageUrl($p),
-            'description_excerpt' => $this->descriptionExcerpt($p->description),
-            'specifications' => $p->specifications->take(6)->map(fn ($s): array => [
-                'name' => $s->name,
-                'value' => $s->value,
-            ])->values()->all(),
-            'variants' => $p->variants->take(8)->map(fn ($v): array => [
-                'id' => $v->id,
-                'sku' => $v->sku,
-                'attributes' => $v->attributes,
-                'price' => (float) $v->effectivePrice($p),
-                'compare_at_price' => $v->effectiveCompareAtPrice($p) !== null ? (float) $v->effectiveCompareAtPrice($p) : null,
-                'stock' => (int) $v->stock,
-            ])->values()->all(),
+            'description_excerpt' => AiProductSanitizer::cleanDescription($p->description, 220),
+            'specifications' => AiProductSanitizer::filterSpecifications($p->specifications, includeGroup: false, limit: 6),
+            'variants' => AiProductSanitizer::mapVariants($p, 8),
             'signals' => [
-                'order_count' => (int) ($soldMap[$p->id] ?? 0),
-                'cart_count' => (int) ($cartMap[$p->id] ?? 0),
-                'favourite_count' => (int) ($favMap[$p->id] ?? 0),
+                'popular' => (bool) ($p->is_bestseller || ($soldMap[$p->id] ?? 0) > 0),
                 'in_user_history' => isset($historyLookup[$p->id]),
             ],
         ])->all();
-    }
-
-    private function descriptionExcerpt(?string $description): ?string
-    {
-        if (! is_string($description) || trim($description) === '') {
-            return null;
-        }
-
-        $clean = trim((string) preg_replace('/\s+/u', ' ', strip_tags($description)));
-
-        return $clean === '' ? null : Str::limit($clean, 220);
     }
 
     private function likeOperator(Builder $query): string

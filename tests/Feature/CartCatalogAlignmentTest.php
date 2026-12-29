@@ -50,7 +50,7 @@ class CartCatalogAlignmentTest extends TestCase
         $this->assertDatabaseCount('cart_items', 1);
     }
 
-    public function test_cart_enforces_variant_selection_and_stock(): void
+    public function test_cart_defaults_to_active_variant_and_enforces_stock(): void
     {
         $user = $this->user('stock-user@example.com');
         [$product, $variant] = $this->variantProduct();
@@ -58,12 +58,14 @@ class CartCatalogAlignmentTest extends TestCase
         $this->actingAs($user, 'api')->postJson('/api/v1/cart/add', [
             'product_id' => $product->id,
             'quantity' => 1,
-        ])->assertUnprocessable()->assertJsonValidationErrors('variant_id');
+        ])->assertOk()
+            ->assertJsonPath('data.items.0.variant_id', $variant->id)
+            ->assertJsonPath('data.items.0.quantity', 1);
 
         $this->actingAs($user, 'api')->postJson('/api/v1/cart/add', [
             'product_id' => $product->id,
             'variant_id' => $variant->id,
-            'quantity' => 6,
+            'quantity' => 5,
         ])->assertUnprocessable()->assertJsonValidationErrors('quantity');
     }
 
@@ -125,6 +127,29 @@ class CartCatalogAlignmentTest extends TestCase
             ->assertJsonCount(1, 'data.items')
             ->assertJsonPath('data.pagination.total', 1);
         $this->actingAs($intruder, 'api')->deleteJson("/api/v1/favorites/{$favoriteId}")->assertForbidden();
+    }
+
+    public function test_favorites_default_to_first_in_stock_active_variant_when_omitted(): void
+    {
+        $owner = $this->user('favorite-default-variant@example.com');
+        [$product, $inStockVariant] = $this->variantProduct();
+
+        // Add an earlier-ordered inactive variant and ensure the active in-stock variant is chosen.
+        ProductVariant::create([
+            'product_id' => $product->id,
+            'sku' => fake()->unique()->bothify('SKU-####'),
+            'attributes' => ['color' => 'White', 'storage' => '128GB'],
+            'price' => 380000,
+            'stock' => 5,
+            'status' => 'inactive',
+        ]);
+
+        $this->actingAs($owner, 'api')->postJson('/api/v1/favorites', [
+            'product_id' => $product->id,
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.product_id', $product->id)
+            ->assertJsonPath('data.variant_id', $inStockVariant->id);
     }
 
     private function user(string $email): User

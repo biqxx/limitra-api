@@ -82,12 +82,16 @@ class FavoriteController extends BaseController
             return $this->error('The selected variant is unavailable for this product.', 422);
         }
 
-        if (! $variant && $product->variants()->where('status', 'active')->exists()) {
-            return $this->error('A variant is required for this product.', 422);
+        if (! $variant) {
+            $variant = $product->variants()
+                ->where('status', 'active')
+                ->orderByRaw('CASE WHEN stock > 0 THEN 0 ELSE 1 END')
+                ->orderBy('id')
+                ->first();
         }
 
         $options = $variant?->attributes ?? ($data['selected_options'] ?? []);
-        if ($variant && isset($data['selected_options'])
+        if ($variant && isset($data['variant_id']) && isset($data['selected_options'])
             && $cartService->lineKey($product->id, $variant->id, $data['selected_options'])
                 !== $cartService->lineKey($product->id, $variant->id, $options)) {
             return $this->error('The selected options do not match the variant.', 422);

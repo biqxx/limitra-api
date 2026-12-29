@@ -41,13 +41,15 @@ class GetAlternativeProductsTool implements Tool
             ->where('id', '!=', $product->id)
             ->where('stock', '>', 0)
             ->limit(4)
-            ->get(['id', 'name', 'price', 'stock']);
+            ->get(['id', 'name', 'slug', 'brand', 'price', 'compare_at_price', 'discount_starts_at', 'discount_ends_at']);
 
         return $alternatives->map(fn ($p) => [
             'id' => $p->id,
             'name' => $p->name,
-            'price' => $p->price,
-            'stock' => $p->stock,
+            'slug' => $p->slug,
+            'brand' => $p->brand,
+            'price' => (float) $p->effectivePrice(),
+            'in_stock' => true,
         ])->toArray();
     }
 }

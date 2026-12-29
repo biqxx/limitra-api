@@ -61,6 +61,10 @@ class AddToCartTool implements Tool
                 $quantity,
             );
         } catch (ValidationException $exception) {
+            if (array_key_exists('quantity', $exception->errors())) {
+                return ['error' => 'Requested quantity is currently unavailable.'];
+            }
+
             return ['error' => collect($exception->errors())->flatten()->first()];
         }
 

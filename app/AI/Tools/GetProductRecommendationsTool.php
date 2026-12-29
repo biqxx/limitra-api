@@ -168,7 +168,7 @@ class GetProductRecommendationsTool implements Tool
             ->filter()
             ->values();
 
-        // ── 8. Build response with signals ────────────────────────────────────
+        // ── 8. Build response with customer-safe signals ──────────────────────
         return [
             'total_found' => $orderedProducts->count(),
             'products' => $orderedProducts->map(fn (Product $p): array => [
@@ -178,14 +178,12 @@ class GetProductRecommendationsTool implements Tool
                 'brand' => $p->brand,
                 'price' => (float) $p->effectivePrice(),
                 'compare_at_price' => $p->effectiveCompareAtPrice() !== null ? (float) $p->effectiveCompareAtPrice() : null,
-                'stock' => (int) $p->stock,
+                'in_stock' => true,
                 'category' => $p->category?->name,
                 'subcategory' => $p->subcategory?->name,
                 'image_url' => $this->primaryImageUrl($p),
                 'signals' => [
-                    'order_count' => $soldMap[$p->id] ?? 0,
-                    'cart_count' => $cartMap[$p->id] ?? 0,
-                    'favourite_count' => $favMap[$p->id] ?? 0,
+                    'popular' => (bool) ($p->is_bestseller || ($soldMap[$p->id] ?? 0) > 0),
                     'in_user_history' => in_array($p->id, $historyIds),
                 ],
             ])->toArray(),

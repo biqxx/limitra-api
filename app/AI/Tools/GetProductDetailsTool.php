@@ -4,6 +4,7 @@ namespace App\AI\Tools;
 
 use App\AI\Contracts\Tool;
 use App\AI\Data\ToolContext;
+use App\AI\Support\AiProductSanitizer;
 use App\Models\Product\Product;
 
 class GetProductDetailsTool implements Tool
@@ -17,7 +18,7 @@ class GetProductDetailsTool implements Tool
     {
         return [
             'name' => $this->getName(),
-            'description' => 'Get full details of a specific product by its ID, including description, effective price, compare-at price, stock, category, specifications, and active variants.',
+            'description' => 'Get customer-facing details of a specific product by its ID, including description, effective price, compare-at price, availability, category, specifications, and active variants.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -50,29 +51,18 @@ class GetProductDetailsTool implements Tool
             'name' => $product->name,
             'slug' => $product->slug,
             'brand' => $product->brand,
-            'description' => $product->description,
+            'description' => AiProductSanitizer::cleanDescription($product->description),
             'price' => (float) $product->effectivePrice(),
             'compare_at_price' => $product->effectiveCompareAtPrice() !== null ? (float) $product->effectiveCompareAtPrice() : null,
             'discount_percentage' => $product->discountPercentage(),
-            'stock' => (int) $product->stock,
+            'in_stock' => (int) $product->stock > 0 || $product->variants->contains(fn ($v): bool => (int) $v->stock > 0),
             'average_rating' => (float) $product->average_rating,
             'review_count' => (int) ($product->review_count ?? 0),
             'category' => $product->category?->name,
             'subcategory' => $product->subcategory?->name,
             'image_url' => $this->primaryImageUrl($product),
-            'specifications' => $product->specifications->map(fn ($s): array => [
-                'group' => $s->group,
-                'name' => $s->name,
-                'value' => $s->value,
-            ])->values()->all(),
-            'variants' => $product->variants->map(fn ($v): array => [
-                'id' => $v->id,
-                'sku' => $v->sku,
-                'attributes' => $v->attributes,
-                'price' => (float) $v->effectivePrice($product),
-                'compare_at_price' => $v->effectiveCompareAtPrice($product) !== null ? (float) $v->effectiveCompareAtPrice($product) : null,
-                'stock' => (int) $v->stock,
-            ])->values()->all(),
+            'specifications' => AiProductSanitizer::filterSpecifications($product->specifications, includeGroup: true),
+            'variants' => AiProductSanitizer::mapVariants($product),
         ];
     }
 

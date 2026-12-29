@@ -40,8 +40,8 @@ class DateRangeRequest extends FormRequest
 
         return match ($groupBy) {
             'hour', 'hourly' => 'hourly',
+            'week', 'weekly' => 'weekly',
             'month', 'monthly' => 'monthly',
-            'day', 'daily', 'week', 'weekly' => 'daily',
             default => 'daily',
         };
     }

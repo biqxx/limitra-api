@@ -17,7 +17,7 @@ class ConversionController extends BaseController
         $from = $request->from();
         $to = $request->to();
         $groupBy = $request->groupBy();
-        $key = 'admin:analytics:conversion:v1:'.hash('xxh128', "{$from}|{$to}|{$groupBy}");
+        $key = 'admin:analytics:conversion:v2:'.hash('xxh128', "{$from}|{$to}|{$groupBy}");
 
         $data = Cache::remember($key, 60, fn () => $this->analytics->getConversionStats($from, $to, $groupBy));
 

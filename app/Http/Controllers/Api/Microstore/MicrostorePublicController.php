@@ -103,7 +103,7 @@ class MicrostorePublicController extends BaseController
     {
         $storeType = $this->resolveStoreType($request);
         $version = (string) Cache::get('storefront:home:version', '1');
-        $cacheKey = "storefront:microstore:show:v{$version}:".hash('xxh128', ($storeType ?? 'any').'|'.$slug);
+        $cacheKey = "storefront:microstore:show:2:v{$version}:".hash('xxh128', ($storeType ?? 'any').'|'.$slug);
 
         $payload = Cache::remember($cacheKey, 600, function () use ($storeType, $slug, $request): ?array {
             $microstore = Microstore::query()
@@ -130,13 +130,14 @@ class MicrostorePublicController extends BaseController
                 ->map(function ($item) use ($request): array {
                     $product = (new ProductResource($item->product))->resolve($request);
                     if ($item->product->productImages->isEmpty()) {
-                        $product['images'] = $item->product->images ?? [];
+                        $rawImages = $item->product->images;
+                        $product['images'] = is_array($rawImages) ? array_values($rawImages) : [];
                     }
 
                     return [...$item->withoutRelations()->toArray(), 'product' => $product];
                 })->values()->all();
 
-            return $data;
+            return json_decode(json_encode($data, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
         });
 
         if ($payload === null) {

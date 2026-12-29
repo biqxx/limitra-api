@@ -17,7 +17,7 @@ class ProductAnalyticsController extends BaseController
         $from = $request->from();
         $to = $request->to();
         $groupBy = $request->groupBy();
-        $key = 'admin:analytics:products:v1:'.hash('xxh128', "{$from?->toIso8601String()}|{$to?->toIso8601String()}|{$groupBy}");
+        $key = 'admin:analytics:products:v1:'.hash('xxh128', "{$from}|{$to}|{$groupBy}");
 
         $data = Cache::remember($key, 60, fn () => $this->analytics->getProductStats($from, $to, $groupBy));
 

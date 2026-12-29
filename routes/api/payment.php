@@ -6,6 +6,8 @@ use App\Http\Controllers\Api\SavedCardController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('payments/initialize', [PaymentController::class, 'initialize'])->middleware('throttle:20,1')->name('payments.initialize');
+Route::get('payments/socket', [PaymentController::class, 'socket'])->middleware('throttle:60,1')->name('payments.socket');
+Route::post('payments/socket/auth', [PaymentController::class, 'authorizeSocket'])->middleware('throttle:60,1')->name('payments.socket.auth');
 Route::get('payments/reference/{reference}/status', [PaymentController::class, 'status'])->middleware('throttle:30,1')->name('payments.status');
 Route::post('payments/{payment}/retry', [PaymentController::class, 'retry'])->middleware('throttle:15,1')->name('payments.retry');
 Route::get('payments/{payment}', [PaymentController::class, 'show'])->name('payments.show');

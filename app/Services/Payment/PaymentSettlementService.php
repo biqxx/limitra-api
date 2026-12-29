@@ -21,6 +21,7 @@ class PaymentSettlementService
         private readonly LatePaymentRefundService $latePaymentRefunds,
         private readonly AffiliateService $affiliates,
         private readonly MicrostoreAttributionService $microstores,
+        private readonly PaymentRealtimeBroadcaster $realtime,
     ) {}
 
     public function apply(Payment $payment, array $transaction): Payment
@@ -122,6 +123,24 @@ class PaymentSettlementService
             if ($status === 'succeeded'
                 && $order->cancellation_code === InventoryReservationService::LATE_PAYMENT_CANCELLATION_CODE) {
                 $this->latePaymentRefunds->ensure($payment);
+            }
+
+            if (in_array($status, ['succeeded', 'failed', 'abandoned'], true)) {
+                $userId = (int) $order->user_id;
+                $payload = [
+                    'kind' => 'order',
+                    'order_id' => (int) $order->id,
+                    'order_number' => (string) $order->number,
+                    'reference' => (string) $payment->reference,
+                    'status' => $status,
+                    'payment_status' => (string) $order->payment_status,
+                    'order_status' => (string) $order->status,
+                    'amount' => (float) $payment->amount,
+                ];
+                $realtime = $this->realtime;
+                DB::afterCommit(static function () use ($realtime, $userId, $payload): void {
+                    $realtime->broadcast($userId, $payload);
+                });
             }
 
             return $payment->fresh();

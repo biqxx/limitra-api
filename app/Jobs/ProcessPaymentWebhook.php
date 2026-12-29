@@ -6,6 +6,7 @@ use App\Models\Payment\Payment;
 use App\Models\Payment\PaymentWebhook;
 use App\Models\Payment\WalletDeposit;
 use App\Models\User;
+use App\Services\Payment\PaymentRealtimeBroadcaster;
 use App\Services\Payment\PaymentSettlementService;
 use App\Services\Payment\RefundSettlementService;
 use App\Services\Wallet\WalletDepositSettlementService;
@@ -33,6 +34,7 @@ class ProcessPaymentWebhook implements ShouldQueue
         PaymentSettlementService $settlement,
         RefundSettlementService $refunds,
         WalletDepositSettlementService $walletSettlement,
+        PaymentRealtimeBroadcaster $realtime,
     ): void {
         $webhook = PaymentWebhook::findOrFail($this->webhookId);
         if (in_array($webhook->status, ['processed', 'ignored'], true)) {
@@ -83,6 +85,13 @@ class ProcessPaymentWebhook implements ShouldQueue
             if ($webhook->event === 'charge.failed') {
                 if ($walletDeposit->status === 'pending') {
                     $walletDeposit->update(['status' => 'failed']);
+                    $realtime->broadcast((int) $walletDeposit->user_id, [
+                        'kind' => 'deposit',
+                        'deposit_id' => (int) $walletDeposit->id,
+                        'reference' => (string) $walletDeposit->reference,
+                        'status' => 'failed',
+                        'amount' => round(((int) $walletDeposit->amount_minor) / 100, 2),
+                    ]);
                 }
                 $webhook->update(['status' => 'processed', 'processed_at' => now(), 'error' => null]);
 

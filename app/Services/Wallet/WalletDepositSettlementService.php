@@ -8,6 +8,7 @@ use App\Models\Payment\PaymentWebhook;
 use App\Models\Payment\WalletDeposit;
 use App\Models\User;
 use App\Services\Admin\AuditEventService;
+use App\Services\Payment\PaymentRealtimeBroadcaster;
 use App\Services\Payment\PaystackService;
 use App\Services\Payment\WalletBalanceService;
 use App\Services\Payment\WalletLedgerService;
@@ -25,6 +26,7 @@ class WalletDepositSettlementService
         private readonly WalletLedgerService $ledger,
         private readonly WalletBalanceService $balances,
         private readonly AuditEventService $auditEvents,
+        private readonly PaymentRealtimeBroadcaster $realtime,
     ) {}
 
     /**
@@ -209,6 +211,19 @@ class WalletDepositSettlementService
                 before: $before,
                 after: $deposit->fresh()->toArray()
             );
+
+            $userId = (int) $deposit->user_id;
+            $payload = [
+                'kind' => 'deposit',
+                'deposit_id' => (int) $deposit->id,
+                'reference' => (string) $deposit->reference,
+                'status' => 'completed',
+                'amount' => round(((int) $deposit->amount_minor) / 100, 2),
+            ];
+            $realtime = $this->realtime;
+            DB::afterCommit(static function () use ($realtime, $userId, $payload): void {
+                $realtime->broadcast($userId, $payload);
+            });
 
             return $deposit->fresh();
         }, 3);

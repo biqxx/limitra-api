@@ -6,11 +6,13 @@ use App\Exceptions\PaymentGatewayException;
 use App\Http\Resources\PaymentResource;
 use App\Models\Payment\Payment;
 use App\Services\Payment\PaymentInitializationService;
+use App\Services\Payment\PaymentRealtimeBroadcaster;
 use App\Services\Payment\PaymentSettlementService;
 use App\Services\Payment\PaystackService;
 use App\Services\Settings\BusinessSettingsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -42,6 +44,32 @@ class PaymentController extends BaseController
             $result['replayed'] ? 'Payment already initialized.' : 'Payment initialized.',
             $result['replayed'] ? 200 : 201,
         );
+    }
+
+    public function socket(PaymentRealtimeBroadcaster $realtime): JsonResponse
+    {
+        if (! $realtime->isConfigured()) {
+            return $this->success(null);
+        }
+
+        return $this->success([
+            'key' => config('broadcasting.connections.reverb.key'),
+            'url' => config('broadcasting.connections.reverb.public_url'),
+            'channel' => $realtime->channelForUser((int) auth('api')->id()),
+        ]);
+    }
+
+    public function authorizeSocket(Request $request, PaymentRealtimeBroadcaster $realtime): JsonResponse
+    {
+        $input = $request->validate([
+            'socket_id' => ['required', 'regex:/^\d+\.\d+$/', 'max:64'],
+            'channel_name' => ['required', 'string', 'max:100'],
+        ]);
+
+        $expectedChannel = $realtime->channelForUser((int) auth('api')->id());
+        abort_unless($realtime->isConfigured() && $input['channel_name'] === $expectedChannel, 403);
+
+        return $this->success(Broadcast::connection('reverb')->validAuthenticationResponse($request, true));
     }
 
     public function show(Payment $payment): JsonResponse

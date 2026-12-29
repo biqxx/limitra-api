@@ -53,10 +53,15 @@ services:
       - realtime
     restart: unless-stopped
     command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]
+    environment:
+      RUN_MIGRATIONS: "false"
     expose:
       - "8080"
     networks:
       platform_edge:
+        aliases:
+          - limitra-reverb
+      platform_data:
         aliases:
           - limitra-reverb
 

@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\Admin\BusinessSettingController;
 use App\Http\Controllers\Api\Admin\CommissionRulesController;
 use App\Http\Controllers\Api\Admin\PricingRulesController;
+use App\Http\Controllers\Api\Admin\ProductRecategorizationController;
 use Illuminate\Support\Facades\Route;
 
 Route::middleware(['auth:api', 'active.session', 'permission:settings.read'])->prefix('settings')->name('admin.settings.')->group(function () {
@@ -40,4 +41,37 @@ Route::middleware(['auth:api', 'active.session'])
         Route::put('{channel}', [CommissionRulesController::class, 'updateChannel'])
             ->middleware('throttle:30,1')
             ->name('update-channel');
+    });
+
+Route::middleware(['auth:api', 'active.session', 'permission:catalog.ai_recategorize'])
+    ->prefix('settings/ai-recategorize')
+    ->name('admin.settings.ai-recategorize.')
+    ->group(function (): void {
+        Route::get('runs', [ProductRecategorizationController::class, 'index'])->name('runs.index');
+        Route::post('runs', [ProductRecategorizationController::class, 'store'])
+            ->middleware('throttle:10,1')
+            ->name('runs.store');
+        Route::get('runs/{run}', [ProductRecategorizationController::class, 'show'])
+            ->whereNumber('run')
+            ->name('runs.show');
+        Route::post('runs/{run}/cancel', [ProductRecategorizationController::class, 'cancel'])
+            ->whereNumber('run')
+            ->name('runs.cancel');
+        Route::get('runs/{run}/suggestions', [ProductRecategorizationController::class, 'suggestions'])
+            ->whereNumber('run')
+            ->name('runs.suggestions');
+        Route::patch('runs/{run}/suggestions/{suggestion}', [ProductRecategorizationController::class, 'reviewSuggestion'])
+            ->whereNumber(['run', 'suggestion'])
+            ->name('runs.suggestions.review');
+        Route::post('runs/{run}/suggestions/bulk-review', [ProductRecategorizationController::class, 'bulkReview'])
+            ->whereNumber('run')
+            ->name('runs.suggestions.bulk-review');
+        Route::post('runs/{run}/apply', [ProductRecategorizationController::class, 'apply'])
+            ->whereNumber('run')
+            ->middleware('throttle:10,1')
+            ->name('runs.apply');
+        Route::post('runs/{run}/rollback', [ProductRecategorizationController::class, 'rollback'])
+            ->whereNumber('run')
+            ->middleware('throttle:10,1')
+            ->name('runs.rollback');
     });

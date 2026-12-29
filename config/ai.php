@@ -17,6 +17,16 @@ return [
             'trim',
             explode(',', env('OPENROUTER_PRODUCT_CONTENT_MODELS', 'google/gemini-2.5-flash-lite,deepseek/deepseek-v4-flash,inclusionai/ling-3.0-flash')),
         ))),
+        'recategorize_timeout' => (int) env('OPENROUTER_RECATEGORIZE_TIMEOUT', 45),
+        'recategorize_max_tokens' => (int) env('OPENROUTER_RECATEGORIZE_MAX_TOKENS', 4096),
+        'recategorize_models' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', env('OPENROUTER_RECATEGORIZE_MODELS', 'google/gemini-2.5-flash-lite,deepseek/deepseek-v4-flash,inclusionai/ling-3.0-flash')),
+        ))),
+        'recategorize_cascade_models' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', env('OPENROUTER_RECATEGORIZE_CASCADE_MODELS', 'google/gemini-2.5-flash,deepseek/deepseek-v4-flash')),
+        ))),
     ],
 
     'claude' => [

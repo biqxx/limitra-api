@@ -116,6 +116,7 @@ class ProductContentEnhancer
 
         $sourceJson = mb_substr(json_encode($structured, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), 0, 18000);
         $categoryJson = json_encode($categories, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        $disambiguationRules = ProductRecategorizationService::TAXONOMY_DISAMBIGUATION_RULES;
 
         return <<<PROMPT
 Rewrite this supplier product for the Limitra Nigeria catalog.
@@ -140,6 +141,7 @@ Rules:
 - Write a punchy, curiosity-and-benefit-driven `meta_description` of 90 to 135 characters for link previews (WhatsApp, social cards, and search snippets). Do NOT repeat the product name or brand (they already appear in the title above it). Front-load the top 2 to 3 enticing benefits/specs as a complete sentence that compels a click.
 - Include at most 8 useful specifications and exclude shipping, seller, ranking, and administrative details.
 - Choose category_id and subcategory_id only from the supplied category JSON. A subcategory must belong to the chosen category.
+- {$disambiguationRules}
 - Return JSON only, without markdown or commentary.
 PROMPT;
     }

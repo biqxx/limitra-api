@@ -248,6 +248,15 @@ class AccessControlService
     /** @param list<string> $permissionNames */
     private function assertMayGrantPermissions(User $actor, array $permissionNames): void
     {
+        $explicitRequested = array_values(array_filter(
+            $permissionNames,
+            static fn (string $permission): bool => PermissionResolver::isExplicitOnly($permission),
+        ));
+
+        if ($explicitRequested !== [] && ! $this->permissions->allowsAll($actor, $explicitRequested)) {
+            throw new AuthorizationException('You cannot grant restricted owner-only permissions you do not hold.');
+        }
+
         if ($this->permissions->isSuperAdmin($actor)) {
             return;
         }

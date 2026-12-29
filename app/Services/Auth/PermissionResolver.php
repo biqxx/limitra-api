@@ -8,6 +8,16 @@ use Illuminate\Support\Collection;
 
 class PermissionResolver
 {
+    /** @var list<string> */
+    public const EXPLICIT_ONLY_PERMISSIONS = [
+        'catalog.ai_recategorize',
+    ];
+
+    public static function isExplicitOnly(string $permission): bool
+    {
+        return in_array($permission, self::EXPLICIT_ONLY_PERMISSIONS, true);
+    }
+
     /** @return list<string> */
     public function resolve(User $user): array
     {
@@ -28,16 +38,23 @@ class PermissionResolver
     /** @param Collection<int, Role> $roles */
     private function resolveRoles(Collection $roles): array
     {
-        if ($roles->contains('is_super_admin', true)) {
-            return ['*'];
-        }
-
-        return $roles
+        $directPermissions = $roles
             ->flatMap(fn (Role $role) => $role->permissions->pluck('name'))
             ->unique()
             ->sort()
             ->values()
             ->all();
+
+        if ($roles->contains('is_super_admin', true)) {
+            $explicitGranted = array_values(array_filter(
+                $directPermissions,
+                static fn (string $permission): bool => self::isExplicitOnly($permission),
+            ));
+
+            return array_values(array_unique(array_merge(['*'], $explicitGranted)));
+        }
+
+        return $directPermissions;
     }
 
     /** @return Collection<int, Role> */
@@ -56,13 +73,14 @@ class PermissionResolver
         }
 
         $grantedPermissions = $this->resolveFresh($user);
+        $hasWildcard = in_array('*', $grantedPermissions, true);
 
-        if ($grantedPermissions === ['*']) {
-            return true;
-        }
+        return collect($permissions)->every(function (string $permission) use ($grantedPermissions, $hasWildcard): bool {
+            if (self::isExplicitOnly($permission)) {
+                return in_array($permission, $grantedPermissions, true);
+            }
 
-        return collect($permissions)->every(
-            fn (string $permission): bool => in_array($permission, $grantedPermissions, true)
-        );
+            return $hasWildcard || in_array($permission, $grantedPermissions, true);
+        });
     }
 }

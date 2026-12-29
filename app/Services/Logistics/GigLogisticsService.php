@@ -264,7 +264,7 @@ class GigLogisticsService
         $centres = $this->serviceCentres($stationId);
         $centre = $serviceCentreId
             ? collect($centres)->firstWhere('id', $serviceCentreId)
-            : collect($centres)->first();
+            : null;
 
         if ($serviceCentreId && ! $centre) {
             return null;
@@ -273,17 +273,20 @@ class GigLogisticsService
         $lat = $centre['latitude'] ?? null;
         $lng = $centre['longitude'] ?? null;
         if (! self::isValidNigeriaCoordinate($lat, $lng)) {
-            $fallbackCentre = collect($centres)->first(
-                fn (array $c): bool => self::isValidNigeriaCoordinate($c['latitude'] ?? null, $c['longitude'] ?? null),
-            );
-            if ($fallbackCentre) {
-                $lat = (float) $fallbackCentre['latitude'];
-                $lng = (float) $fallbackCentre['longitude'];
+            $stationFallback = self::STATION_FALLBACK_COORDS[strtoupper($station['code'])]
+                ?? self::STATION_FALLBACK_COORDS[strtoupper($station['name'])]
+                ?? null;
+
+            if ($serviceCentreId === null && $stationFallback) {
+                [$lat, $lng] = $stationFallback;
             } else {
-                $stationFallback = self::STATION_FALLBACK_COORDS[strtoupper($station['code'])]
-                    ?? self::STATION_FALLBACK_COORDS[strtoupper($station['name'])]
-                    ?? null;
-                if ($stationFallback) {
+                $fallbackCentre = collect($centres)->first(
+                    fn (array $c): bool => self::isValidNigeriaCoordinate($c['latitude'] ?? null, $c['longitude'] ?? null),
+                );
+                if ($fallbackCentre) {
+                    $lat = (float) $fallbackCentre['latitude'];
+                    $lng = (float) $fallbackCentre['longitude'];
+                } elseif ($stationFallback) {
                     [$lat, $lng] = $stationFallback;
                 } else {
                     $lat = null;
@@ -343,9 +346,14 @@ class GigLogisticsService
             throw new GigLogisticsException('GIG Logistics did not provide coordinates for this delivery location.');
         }
 
+        $senderLat = (float) config('services.gig.sender_latitude', 6.451);
+        $senderLng = (float) config('services.gig.sender_longitude', 3.4844);
+
         $cacheKey = sprintf(
-            $this->cachePrefix().':fee:%d:%d:%d:%d:%s:%d:%s:%s:%s',
+            $this->cachePrefix().':fee:%d:%s:%s:%d:%d:%d:%s:%d:%s:%s:%s',
             $senderStationId,
+            number_format($senderLat, 4, '.', ''),
+            number_format($senderLng, 4, '.', ''),
             $receiverStationId,
             $receiverServiceCentreId ?? 0,
             $vehicleType,
@@ -360,6 +368,8 @@ class GigLogisticsService
 
         return Cache::remember($cacheKey, $ttl, function () use (
             $senderStationId,
+            $senderLat,
+            $senderLng,
             $receiverStationId,
             $vehicleType,
             $effectivePickup,
@@ -391,8 +401,8 @@ class GigLogisticsService
                 'IsPriorityShipment' => false,
                 'PickUpOptions' => $effectivePickup,
                 'SenderLocation' => [
-                    'Latitude' => (float) config('services.gig.sender_latitude', 6.451),
-                    'Longitude' => (float) config('services.gig.sender_longitude', 3.4844),
+                    'Latitude' => $senderLat,
+                    'Longitude' => $senderLng,
                 ],
                 'ReceiverLocation' => [
                     'Latitude' => $receiverLat,

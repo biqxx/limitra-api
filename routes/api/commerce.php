@@ -10,6 +10,9 @@ use Illuminate\Support\Facades\Route;
 
 Route::middleware('active.session')->group(function () {
     Route::get('delivery/options', [DeliveryController::class, 'options'])->middleware('throttle:60,1')->name('delivery.options');
+    Route::get('delivery/address-suggestions', [DeliveryController::class, 'addressSuggestions'])->middleware('throttle:60,1')->name('delivery.address-suggestions');
+    Route::get('delivery/place-details', [DeliveryController::class, 'placeDetails'])->middleware('throttle:60,1')->name('delivery.place-details');
+    Route::post('delivery/geocode', [DeliveryController::class, 'geocode'])->middleware('throttle:30,1')->name('delivery.geocode');
     Route::get('pickup-locations', [DeliveryController::class, 'pickupLocations'])->middleware('throttle:60,1')->name('pickup-locations.index');
     Route::post('promotions/validate', [PromotionController::class, 'validateCode'])->middleware('throttle:20,1')->name('promotions.validate');
 

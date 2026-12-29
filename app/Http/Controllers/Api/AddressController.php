@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Resources\AddressResource;
 use App\Models\Address\Address;
 use App\Services\Logistics\GigLogisticsService;
+use App\Services\Logistics\GoogleMapsService;
 use App\Services\Logistics\RedStarService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -14,7 +15,11 @@ use OpenApi\Attributes as OA;
 
 class AddressController extends BaseController
 {
-    public function __construct(private readonly GigLogisticsService $gig, private readonly RedStarService $redStar) {}
+    public function __construct(
+        private readonly GigLogisticsService $gig,
+        private readonly RedStarService $redStar,
+        private readonly GoogleMapsService $maps,
+    ) {}
     // ═══════════════════════════════════════════════════════════════════════
     //  Standard apiResource methods
     // ═══════════════════════════════════════════════════════════════════════
@@ -97,9 +102,10 @@ class AddressController extends BaseController
             $data = $this->mapLegacyAddress($data);
         }
         if ($data['type'] === 'delivery' && ! empty($data['gig_station_id'])) {
+            $centreId = isset($data['gig_service_centre_id']) ? (int) $data['gig_service_centre_id'] : null;
             $location = $this->gig->resolveLocation(
                 (int) $data['gig_station_id'],
-                isset($data['gig_service_centre_id']) ? (int) $data['gig_service_centre_id'] : null,
+                $centreId,
             );
 
             if (! $location) {
@@ -109,11 +115,33 @@ class AddressController extends BaseController
             }
 
             $data['gig_station_id'] = $location['station_id'];
-            $data['gig_service_centre_id'] = $location['service_centre_id'];
-            $data['latitude'] = $data['latitude'] ?? $location['latitude'];
-            $data['longitude'] = $data['longitude'] ?? $location['longitude'];
+            $data['gig_service_centre_id'] = $centreId ? $location['service_centre_id'] : null;
+
+            $hasValidCallerCoords = GigLogisticsService::isValidNigeriaCoordinate(
+                $data['latitude'] ?? null,
+                $data['longitude'] ?? null,
+            );
+            if ($hasValidCallerCoords) {
+                $data['latitude'] = round((float) $data['latitude'], 6);
+                $data['longitude'] = round((float) $data['longitude'], 6);
+            } elseif ($centreId === null) {
+                $geocoded = $this->maps->geocodeAddress(
+                    (string) ($data['line1'] ?? ''),
+                    $data['city'] ?? null,
+                    $location['state_name'] ?? ($data['state'] ?? null),
+                    $data['landmark'] ?? null,
+                );
+                $data['latitude'] = $geocoded['latitude'] ?? $location['latitude'];
+                $data['longitude'] = $geocoded['longitude'] ?? $location['longitude'];
+            } else {
+                $data['latitude'] = $location['latitude'];
+                $data['longitude'] = $location['longitude'];
+            }
+
             $data['state'] = $location['state_name'];
-            $data['city'] = ($data['city'] ?? null) ?: ($location['service_centre_name'] ?: $location['station_name']);
+            $data['city'] = trim((string) ($data['city'] ?? '')) !== ''
+                ? trim((string) $data['city'])
+                : ($location['service_centre_name'] ?: $location['station_name']);
             $data['country'] = 'NG';
         }
 
@@ -207,21 +235,23 @@ class AddressController extends BaseController
 
         $effectiveType = $data['type'] ?? $address->type;
 
-        if ($effectiveType === 'delivery' && $request->hasAny(['type', 'gig_station_id', 'gig_service_centre_id', 'redstar_city_code', 'redstar_town_id'])) {
+        if ($effectiveType === 'delivery' && $request->hasAny(['type', 'gig_station_id', 'gig_service_centre_id', 'redstar_city_code', 'redstar_town_id', 'line1', 'city', 'state', 'landmark', 'latitude', 'longitude'])) {
             $stationId = array_key_exists('gig_station_id', $data)
                 ? (int) ($data['gig_station_id'] ?? 0)
                 : (int) ($address->gig_station_id ?? 0);
             $centreId = array_key_exists('gig_service_centre_id', $data)
-                ? $data['gig_service_centre_id']
-                : ($stationId === $address->gig_station_id ? $address->gig_service_centre_id : null);
+                ? ($data['gig_service_centre_id'] ? (int) $data['gig_service_centre_id'] : null)
+                : ($stationId === (int) ($address->gig_station_id ?? 0) ? $address->gig_service_centre_id : null);
 
             if ($stationId <= 0) {
                 $data['gig_station_id'] = null;
                 $data['gig_service_centre_id'] = null;
-                $data = $this->mapLegacyAddress($data + [
-                    'redstar_city_code' => $address->redstar_city_code,
-                    'redstar_town_id' => $address->redstar_town_id,
-                ]);
+                if ($request->hasAny(['type', 'gig_station_id', 'gig_service_centre_id', 'redstar_city_code', 'redstar_town_id'])) {
+                    $data = $this->mapLegacyAddress($data + [
+                        'redstar_city_code' => $address->redstar_city_code,
+                        'redstar_town_id' => $address->redstar_town_id,
+                    ]);
+                }
             } else {
                 $location = $this->gig->resolveLocation($stationId, $centreId);
 
@@ -232,11 +262,46 @@ class AddressController extends BaseController
                 }
 
                 $data['gig_station_id'] = $location['station_id'];
-                $data['gig_service_centre_id'] = $location['service_centre_id'];
-                $data['latitude'] = $data['latitude'] ?? $location['latitude'];
-                $data['longitude'] = $data['longitude'] ?? $location['longitude'];
+                $data['gig_service_centre_id'] = $centreId ? $location['service_centre_id'] : null;
+
+                $effectiveLine1 = array_key_exists('line1', $data) ? (string) $data['line1'] : (string) $address->line1;
+                $effectiveCity = array_key_exists('city', $data) ? $data['city'] : $address->city;
+                $effectiveLandmark = array_key_exists('landmark', $data) ? $data['landmark'] : $address->landmark;
+
+                $callerProvidedValidCoords = array_key_exists('latitude', $data)
+                    && array_key_exists('longitude', $data)
+                    && GigLogisticsService::isValidNigeriaCoordinate($data['latitude'], $data['longitude']);
+                $addressTextChanged = (array_key_exists('line1', $data) && $data['line1'] !== $address->line1)
+                    || (array_key_exists('city', $data) && $data['city'] !== $address->city)
+                    || (array_key_exists('landmark', $data) && $data['landmark'] !== $address->landmark)
+                    || $stationId !== (int) ($address->gig_station_id ?? 0);
+                $existingCoordsValid = GigLogisticsService::isValidNigeriaCoordinate($address->latitude, $address->longitude);
+
+                if ($callerProvidedValidCoords) {
+                    $data['latitude'] = round((float) $data['latitude'], 6);
+                    $data['longitude'] = round((float) $data['longitude'], 6);
+                } elseif ($centreId === null && ($addressTextChanged || ! $existingCoordsValid)) {
+                    $geocoded = $this->maps->geocodeAddress(
+                        $effectiveLine1,
+                        $effectiveCity,
+                        $location['state_name'] ?? ($data['state'] ?? $address->state),
+                        $effectiveLandmark,
+                    );
+                    $data['latitude'] = $geocoded['latitude'] ?? $location['latitude'];
+                    $data['longitude'] = $geocoded['longitude'] ?? $location['longitude'];
+                } elseif ($centreId !== null) {
+                    $data['latitude'] = $location['latitude'];
+                    $data['longitude'] = $location['longitude'];
+                } elseif (! $existingCoordsValid) {
+                    $data['latitude'] = $location['latitude'];
+                    $data['longitude'] = $location['longitude'];
+                }
+
                 $data['state'] = $location['state_name'];
-                $data['city'] = ($data['city'] ?? null) ?: ($location['service_centre_name'] ?: $location['station_name']);
+                $resolvedCity = array_key_exists('city', $data) ? trim((string) ($data['city'] ?? '')) : trim((string) ($address->city ?? ''));
+                $data['city'] = $resolvedCity !== ''
+                    ? $resolvedCity
+                    : ($location['service_centre_name'] ?: $location['station_name']);
                 $data['country'] = 'NG';
                 if (! $request->hasAny(['redstar_city_code', 'redstar_town_id'])) {
                     $data['redstar_city_code'] = null;

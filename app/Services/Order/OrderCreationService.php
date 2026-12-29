@@ -16,6 +16,7 @@ use App\Notifications\OrderConfirmedNotification;
 use App\Services\AffiliateService;
 use App\Services\Commerce\DeliveryService;
 use App\Services\Commerce\PromotionService;
+use App\Services\Logistics\GigLogisticsService;
 use App\Services\Microstore\MicrostoreAttributionService;
 use App\Services\Payment\WalletCheckoutService;
 use App\Services\Settings\BusinessSettingsService;
@@ -72,12 +73,29 @@ class OrderCreationService
                 ->where('user_id', $userId)
                 ->first();
             if ($previewCart && $previewAddress) {
-                $prefetchedShipping = collect($this->delivery->forAddress(
-                    $previewCart,
-                    $previewAddress,
-                    $previewQuote->shipping_snapshot['pickup_type'] ?? null,
-                    $previewQuote->shipping_snapshot['code'],
-                ))->firstWhere('code', $previewQuote->shipping_snapshot['code']);
+                $isGigPickupOverride = ($previewQuote->shipping_snapshot['code'] ?? null) === 'gig'
+                    && (int) ($previewQuote->shipping_snapshot['pickup_type'] ?? 0) === GigLogisticsService::PICKUP_SERVICE_CENTRE
+                    && ! empty($previewQuote->address_snapshot['is_pickup_override']);
+                $previewOptions = $isGigPickupOverride
+                    ? $this->delivery->options(
+                        cart: $previewCart,
+                        country: $previewQuote->address_snapshot['country'] ?? 'NG',
+                        state: $previewQuote->address_snapshot['state'] ?? '',
+                        city: $previewQuote->address_snapshot['city'] ?? null,
+                        gigStationId: (int) ($previewQuote->address_snapshot['gig_station_id'] ?? 0),
+                        gigServiceCentreId: (int) ($previewQuote->address_snapshot['gig_service_centre_id'] ?? 0),
+                        pickupType: GigLogisticsService::PICKUP_SERVICE_CENTRE,
+                        latitude: isset($previewQuote->address_snapshot['latitude']) ? (float) $previewQuote->address_snapshot['latitude'] : null,
+                        longitude: isset($previewQuote->address_snapshot['longitude']) ? (float) $previewQuote->address_snapshot['longitude'] : null,
+                        method: 'gig',
+                    )
+                    : $this->delivery->forAddress(
+                        $previewCart,
+                        $previewAddress,
+                        $previewQuote->shipping_snapshot['pickup_type'] ?? null,
+                        $previewQuote->shipping_snapshot['code'],
+                    );
+                $prefetchedShipping = collect($previewOptions)->firstWhere('code', $previewQuote->shipping_snapshot['code']);
             }
         }
 
@@ -323,7 +341,11 @@ class OrderCreationService
             }
         }
 
-        if ($quote->shipping_snapshot['code'] === 'gig') {
+        $isGigPickupOverride = $quote->shipping_snapshot['code'] === 'gig'
+            && (int) ($quote->shipping_snapshot['pickup_type'] ?? 0) === GigLogisticsService::PICKUP_SERVICE_CENTRE
+            && ! empty($quote->address_snapshot['is_pickup_override']);
+
+        if ($quote->shipping_snapshot['code'] === 'gig' && ! $isGigPickupOverride) {
             foreach (['gig_station_id', 'gig_service_centre_id', 'latitude', 'longitude'] as $field) {
                 $saved = $quote->address_snapshot[$field] ?? null;
                 $current = $address->{$field};
@@ -343,9 +365,22 @@ class OrderCreationService
             }
         }
 
-        $shipping = $prefetchedShipping ?? collect($this->delivery->forAddress(
-            $cart, $address, $quote->shipping_snapshot['pickup_type'] ?? null, $quote->shipping_snapshot['code'],
-        ))->firstWhere('code', $quote->shipping_snapshot['code']);
+        $shipping = $prefetchedShipping ?? collect($isGigPickupOverride
+            ? $this->delivery->options(
+                cart: $cart,
+                country: $quote->address_snapshot['country'] ?? 'NG',
+                state: $quote->address_snapshot['state'] ?? '',
+                city: $quote->address_snapshot['city'] ?? null,
+                gigStationId: (int) ($quote->address_snapshot['gig_station_id'] ?? 0),
+                gigServiceCentreId: (int) ($quote->address_snapshot['gig_service_centre_id'] ?? 0),
+                pickupType: GigLogisticsService::PICKUP_SERVICE_CENTRE,
+                latitude: isset($quote->address_snapshot['latitude']) ? (float) $quote->address_snapshot['latitude'] : null,
+                longitude: isset($quote->address_snapshot['longitude']) ? (float) $quote->address_snapshot['longitude'] : null,
+                method: 'gig',
+            )
+            : $this->delivery->forAddress(
+                $cart, $address, $quote->shipping_snapshot['pickup_type'] ?? null, $quote->shipping_snapshot['code'],
+            ))->firstWhere('code', $quote->shipping_snapshot['code']);
         if (! $shipping) {
             $this->invalidQuote('The selected delivery method is no longer available. Create a new quote.');
         }

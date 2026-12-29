@@ -8,6 +8,7 @@ use App\Models\Commerce\CheckoutQuote;
 use App\Models\Commerce\DeliveryMethod;
 use App\Models\Payment\SavedCard;
 use App\Models\User;
+use App\Services\Logistics\GigLogisticsService;
 use App\Services\Payment\WalletBalanceService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -18,6 +19,7 @@ class CheckoutQuoteService
         private readonly DeliveryService $delivery,
         private readonly PromotionService $promotions,
         private readonly WalletBalanceService $wallets,
+        private readonly GigLogisticsService $gig,
     ) {}
 
     public function create(array $data, int $userId): CheckoutQuote
@@ -29,7 +31,85 @@ class CheckoutQuoteService
         }
 
         $cart = Cart::whereKey($data['cart_id'])->where('user_id', $userId)->where('status', 'active')->firstOrFail();
-        $address = Address::whereKey($data['address_id'])->where('user_id', $userId)->firstOrFail();
+
+        $isGigPickup = ($data['delivery_method'] ?? '') === 'gig'
+            && (int) ($data['pickup_type'] ?? 0) === GigLogisticsService::PICKUP_SERVICE_CENTRE;
+        $hasPickupOverride = $isGigPickup && (
+            ! empty($data['gig_station_id'])
+            || ! empty($data['gig_service_centre_id'])
+            || empty($data['address_id'])
+        );
+
+        $pickupLocation = null;
+        $pickupRecipientName = null;
+        $pickupRecipientPhone = null;
+
+        if ($hasPickupOverride) {
+            if (empty($data['gig_station_id']) || empty($data['gig_service_centre_id'])) {
+                throw ValidationException::withMessages([
+                    'gig_service_centre_id' => ['Select a GIG Logistics station and service centre for pickup.'],
+                ]);
+            }
+
+            $pickupLocation = $this->gig->resolveLocation(
+                (int) $data['gig_station_id'],
+                (int) $data['gig_service_centre_id'],
+            );
+            if (! $pickupLocation) {
+                throw ValidationException::withMessages([
+                    'gig_service_centre_id' => ['The selected GIG Logistics service centre is invalid.'],
+                ]);
+            }
+
+            $user = User::query()->findOrFail($userId);
+            $address = ! empty($data['address_id'])
+                ? Address::whereKey($data['address_id'])->where('user_id', $userId)->firstOrFail()
+                : null;
+
+            $pickupRecipientName = trim((string) ($data['recipient_name'] ?? $address?->recipient_name ?? $user->name ?? ''));
+            $pickupRecipientPhone = trim((string) ($data['recipient_phone'] ?? $address?->phone ?? $user->phone ?? ''));
+
+            if ($pickupRecipientName === '') {
+                throw ValidationException::withMessages([
+                    'recipient_name' => ['Enter the recipient name for pickup.'],
+                ]);
+            }
+            if ($pickupRecipientPhone === '') {
+                throw ValidationException::withMessages([
+                    'recipient_phone' => ['Enter a phone number for pickup notifications.'],
+                ]);
+            }
+
+            if (! $address) {
+                $address = Address::firstOrCreate(
+                    [
+                        'user_id' => $userId,
+                        'type' => 'delivery',
+                        'label' => 'GIG Pickup',
+                        'gig_station_id' => $pickupLocation['station_id'],
+                        'gig_service_centre_id' => $pickupLocation['service_centre_id'],
+                    ],
+                    [
+                        'recipient_name' => $pickupRecipientName,
+                        'phone' => $pickupRecipientPhone,
+                        'line1' => $pickupLocation['service_centre_address'] ?: $pickupLocation['service_centre_name'],
+                        'city' => $pickupLocation['service_centre_name'],
+                        'state' => $pickupLocation['state_name'],
+                        'country' => 'NG',
+                        'latitude' => $pickupLocation['latitude'],
+                        'longitude' => $pickupLocation['longitude'],
+                        'is_default' => false,
+                    ],
+                );
+            }
+        } else {
+            if (empty($data['address_id'])) {
+                throw ValidationException::withMessages([
+                    'address_id' => ['Select a delivery address.'],
+                ]);
+            }
+            $address = Address::whereKey($data['address_id'])->where('user_id', $userId)->firstOrFail();
+        }
         $cart->load(['items.product', 'items.variant']);
         if ($cart->items->isEmpty()) {
             throw ValidationException::withMessages(['cart_id' => ['The cart is empty.']]);
@@ -64,10 +144,27 @@ class CheckoutQuoteService
         });
         $subtotal = $lines->sum('line_total');
 
-        $deliveryOptions = $this->delivery->forAddress($cart, $address, $data['pickup_type'] ?? null, $data['delivery_method']);
+        $deliveryOptions = $hasPickupOverride
+            ? $this->delivery->options(
+                cart: $cart,
+                country: 'NG',
+                state: $pickupLocation['state_name'],
+                city: $pickupLocation['service_centre_name'],
+                gigStationId: $pickupLocation['station_id'],
+                gigServiceCentreId: $pickupLocation['service_centre_id'],
+                pickupType: GigLogisticsService::PICKUP_SERVICE_CENTRE,
+                latitude: $pickupLocation['latitude'],
+                longitude: $pickupLocation['longitude'],
+                method: 'gig',
+            )
+            : $this->delivery->forAddress($cart, $address, $data['pickup_type'] ?? null, $data['delivery_method']);
         $shipping = collect($deliveryOptions)->firstWhere('code', $data['delivery_method']);
         if (! $shipping) {
             throw ValidationException::withMessages(['delivery_method' => ['The selected delivery method is unavailable for this cart and address.']]);
+        }
+        if ($hasPickupOverride) {
+            $shipping['service_centre_name'] = $pickupLocation['service_centre_name'];
+            $shipping['service_centre_address'] = $pickupLocation['service_centre_address'];
         }
         $deliveryMethod = DeliveryMethod::where('code', $data['delivery_method'])->where('active', true)->firstOrFail();
 
@@ -124,7 +221,37 @@ class CheckoutQuoteService
             $this->toMinorUnits($grandTotalBeforeWallet) - $walletCreditMinor,
         );
 
-        return DB::transaction(function () use ($data, $userId, $cart, $address, $deliveryMethod, $savedCard, $promotion, $subtotal, $discount, $shippingTotal, $walletCredit, $walletSnapshot, $grandTotal, $shipping, $warnings, $lines) {
+        $addressSnapshot = $hasPickupOverride
+            ? [
+                'label' => 'GIG Pickup',
+                'recipient_name' => $pickupRecipientName,
+                'phone' => $pickupRecipientPhone,
+                'line1' => $pickupLocation['service_centre_address'] ?: $pickupLocation['service_centre_name'],
+                'line2' => null,
+                'city' => $pickupLocation['service_centre_name'],
+                'state' => $pickupLocation['state_name'],
+                'postal_code' => null,
+                'country' => 'NG',
+                'gig_station_id' => $pickupLocation['station_id'],
+                'gig_service_centre_id' => $pickupLocation['service_centre_id'],
+                'gig_service_centre_name' => $pickupLocation['service_centre_name'],
+                'gig_service_centre_address' => $pickupLocation['service_centre_address'],
+                'latitude' => $pickupLocation['latitude'],
+                'longitude' => $pickupLocation['longitude'],
+                'redstar_city_code' => null,
+                'redstar_town_id' => null,
+                'is_pickup_override' => true,
+            ]
+            : [
+                'label' => $address->label, 'recipient_name' => $address->recipient_name, 'phone' => $address->phone,
+                'line1' => $address->line1, 'line2' => $address->line2, 'city' => $address->city,
+                'state' => $address->state, 'postal_code' => $address->postal_code, 'country' => $address->country,
+                'gig_station_id' => $address->gig_station_id, 'gig_service_centre_id' => $address->gig_service_centre_id,
+                'latitude' => $address->latitude, 'longitude' => $address->longitude,
+                'redstar_city_code' => $address->redstar_city_code, 'redstar_town_id' => $address->redstar_town_id,
+            ];
+
+        return DB::transaction(function () use ($data, $userId, $cart, $address, $deliveryMethod, $savedCard, $promotion, $subtotal, $discount, $shippingTotal, $walletCredit, $walletSnapshot, $grandTotal, $shipping, $warnings, $lines, $addressSnapshot) {
             $quote = CheckoutQuote::create([
                 'user_id' => $userId,
                 'cart_id' => $cart->id,
@@ -140,14 +267,7 @@ class CheckoutQuoteService
                 'wallet_credit' => $walletCredit,
                 'wallet_snapshot' => $walletSnapshot,
                 'grand_total' => $grandTotal,
-                'address_snapshot' => [
-                    'label' => $address->label, 'recipient_name' => $address->recipient_name, 'phone' => $address->phone,
-                    'line1' => $address->line1, 'line2' => $address->line2, 'city' => $address->city,
-                    'state' => $address->state, 'postal_code' => $address->postal_code, 'country' => $address->country,
-                    'gig_station_id' => $address->gig_station_id, 'gig_service_centre_id' => $address->gig_service_centre_id,
-                    'latitude' => $address->latitude, 'longitude' => $address->longitude,
-                    'redstar_city_code' => $address->redstar_city_code, 'redstar_town_id' => $address->redstar_town_id,
-                ],
+                'address_snapshot' => $addressSnapshot,
                 'shipping_snapshot' => $shipping,
                 'promotion_snapshot' => $promotion,
                 'warnings' => $warnings,

@@ -238,6 +238,257 @@ class GigLogisticsTest extends TestCase
         Notification::assertSentTo($admin, GigBookingRetryRequiredNotification::class);
     }
 
+    public function test_google_maps_autocomplete_place_details_and_geocode_endpoints(): void
+    {
+        config([
+            'services.google_maps.api_key' => 'test-google-key',
+            'services.gig.base_url' => 'https://gig.test',
+            'services.gig.email' => 'test@example.test',
+            'services.gig.password' => 'test-fixture-password',
+        ]);
+        Cache::flush();
+        Http::preventStrayRequests();
+        Http::fake([
+            'gig.test/login' => Http::response(['data' => ['access-token' => 'test-token']]),
+            'gig.test/localstations/get' => Http::response(['data' => [
+                ['StationId' => 4, 'StationName' => 'LAGOS', 'StationCode' => 'LOS', 'StateName' => 'Lagos'],
+                ['StationId' => 3, 'StationName' => 'ABUJA', 'StationCode' => 'ABV', 'StateName' => 'Abuja'],
+            ]]),
+            'maps.googleapis.com/maps/api/place/autocomplete/json*' => Http::response([
+                'status' => 'OK',
+                'predictions' => [[
+                    'place_id' => 'ChIJ_test_lekki',
+                    'description' => '14 Admiralty Way, Lekki Phase 1, Lagos, Nigeria',
+                    'structured_formatting' => [
+                        'main_text' => '14 Admiralty Way',
+                        'secondary_text' => 'Lekki Phase 1, Lagos, Nigeria',
+                    ],
+                ]],
+            ]),
+            'maps.googleapis.com/maps/api/place/details/json*' => Http::response([
+                'status' => 'OK',
+                'result' => [
+                    'formatted_address' => '14 Admiralty Way, Lekki Phase 1, Lagos, Nigeria',
+                    'geometry' => ['location' => ['lat' => 6.4478, 'lng' => 3.4723]],
+                    'address_components' => [
+                        ['long_name' => '14', 'types' => ['street_number']],
+                        ['long_name' => 'Admiralty Way', 'types' => ['route']],
+                        ['long_name' => 'Lekki Phase 1', 'types' => ['sublocality_level_1']],
+                        ['long_name' => 'Lagos', 'types' => ['locality']],
+                        ['long_name' => 'Lagos State', 'types' => ['administrative_area_level_1']],
+                        ['long_name' => '106104', 'types' => ['postal_code']],
+                    ],
+                ],
+            ]),
+            'maps.googleapis.com/maps/api/geocode/json*' => Http::response([
+                'status' => 'OK',
+                'results' => [[
+                    'formatted_address' => '14 Admiralty Way, Lekki Phase 1, Lagos, Nigeria',
+                    'geometry' => ['location' => ['lat' => 6.4478, 'lng' => 3.4723]],
+                    'address_components' => [
+                        ['long_name' => '14', 'types' => ['street_number']],
+                        ['long_name' => 'Admiralty Way', 'types' => ['route']],
+                        ['long_name' => 'Lekki Phase 1', 'types' => ['sublocality_level_1']],
+                        ['long_name' => 'Lagos State', 'types' => ['administrative_area_level_1']],
+                    ],
+                ]],
+            ]),
+        ]);
+
+        $this->getJson('/api/v1/delivery/address-suggestions?q=Admiralty')
+            ->assertOk()
+            ->assertJsonPath('data.configured', true)
+            ->assertJsonPath('data.provider', 'google_maps')
+            ->assertJsonPath('data.suggestions.0.place_id', 'ChIJ_test_lekki');
+
+        $this->getJson('/api/v1/delivery/place-details?place_id=ChIJ_test_lekki')
+            ->assertOk()
+            ->assertJsonPath('data.line1', '14 Admiralty Way')
+            ->assertJsonPath('data.city', 'Lekki Phase 1')
+            ->assertJsonPath('data.state', 'Lagos')
+            ->assertJsonPath('data.latitude', 6.4478)
+            ->assertJsonPath('data.longitude', 3.4723)
+            ->assertJsonPath('data.matched_station_id', 4);
+
+        $this->postJson('/api/v1/delivery/geocode', [
+            'latitude' => 6.4478,
+            'longitude' => 3.4723,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.matched_station_id', 4)
+            ->assertJsonPath('data.google_maps_enabled', true);
+
+        // Out-of-Nigeria coordinates are rejected.
+        $this->postJson('/api/v1/delivery/geocode', [
+            'latitude' => 51.5074,
+            'longitude' => -0.1278,
+        ])->assertUnprocessable();
+    }
+
+    public function test_home_delivery_address_auto_geocodes_without_forcing_service_centre(): void
+    {
+        config([
+            'services.google_maps.api_key' => 'test-google-key',
+            'services.gig.base_url' => 'https://gig.test',
+            'services.gig.email' => 'test@example.test',
+            'services.gig.password' => 'test-fixture-password',
+        ]);
+        Cache::flush();
+        Http::preventStrayRequests();
+        Http::fake([
+            'gig.test/login' => Http::response(['data' => ['access-token' => 'test-token']]),
+            'gig.test/localstations/get' => Http::response(['data' => [
+                ['StationId' => 4, 'StationName' => 'LAGOS', 'StationCode' => 'LOS', 'StateName' => 'Lagos'],
+            ]]),
+            'gig.test/servicecentresbystation*' => Http::response(['data' => [
+                ['ServiceCentreId' => 440, 'ServiceCentreName' => 'ABULE EGBA', 'Latitude' => 6.6633, 'Longitude' => 3.2856],
+            ]]),
+            'maps.googleapis.com/maps/api/geocode/json*' => Http::response([
+                'status' => 'OK',
+                'results' => [[
+                    'formatted_address' => '14 Admiralty Way, Lekki, Lagos, Nigeria',
+                    'geometry' => ['location' => ['lat' => 6.4478, 'lng' => 3.4723]],
+                    'address_components' => [
+                        ['long_name' => 'Lekki', 'types' => ['sublocality_level_1']],
+                        ['long_name' => 'Lagos State', 'types' => ['administrative_area_level_1']],
+                    ],
+                ]],
+            ]),
+        ]);
+
+        $user = User::factory()->create();
+        $this->actingAs($user, 'api')->postJson('/api/v1/addresses', [
+            'type' => 'delivery',
+            'recipient_name' => 'Ada Obi',
+            'phone' => '08012345678',
+            'line1' => '14 Admiralty Way',
+            'city' => 'Lekki Phase 1',
+            'gig_station_id' => 4,
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.gig_station_id', 4)
+            ->assertJsonPath('data.gig_service_centre_id', null)
+            ->assertJsonPath('data.city', 'Lekki Phase 1')
+            ->assertJsonPath('data.latitude', fn ($v) => abs((float) $v - 6.4478) < 0.001)
+            ->assertJsonPath('data.longitude', fn ($v) => abs((float) $v - 3.4723) < 0.001);
+    }
+
+    public function test_gig_pickup_checkout_accepts_direct_station_and_centre_without_saved_address(): void
+    {
+        config([
+            'services.gig.base_url' => 'https://gig.test',
+            'services.gig.email' => 'test@example.test',
+            'services.gig.password' => 'test-fixture-password',
+            'services.gig.sender_station_id' => 4,
+            'services.gig.sender_latitude' => 6.5774,
+            'services.gig.sender_longitude' => 3.3212,
+        ]);
+        Cache::flush();
+        $zone = \App\Models\Commerce\DeliveryZone::create([
+            'name' => 'Nigeria',
+            'country' => 'NG',
+            'states' => null,
+            'priority' => 1,
+            'active' => true,
+        ]);
+        $method = \App\Models\Commerce\DeliveryMethod::create([
+            'code' => 'gig',
+            'name' => 'GIG Logistics',
+            'type' => 'standard',
+            'active' => true,
+        ]);
+        $zone->methods()->attach($method->id, [
+            'active' => true,
+            'base_fee' => 0,
+            'estimated_days_min' => 1,
+            'estimated_days_max' => 4,
+        ]);
+
+        $user = User::factory()->create();
+        $product = Product::factory()->create(['price' => 20000, 'stock' => 10, 'status' => 'active', 'weight_kg' => 1.0]);
+        $cart = \App\Models\Cart\Cart::activeForUser($user->id);
+        app(\App\Services\Cart\CartService::class)->add($cart, $product, null, [], 1);
+
+        $gig = $this->mock(GigLogisticsService::class);
+        $gig->shouldReceive('resolveLocation')->once()->with(3, 483)->andReturn([
+            'station_id' => 3,
+            'station_name' => 'ABUJA',
+            'station_code' => 'ABV',
+            'state_name' => 'Abuja',
+            'service_centre_id' => 483,
+            'service_centre_name' => 'Wuse II Centre',
+            'service_centre_address' => '12 Aminu Kano Crescent, Wuse II',
+            'latitude' => 9.0765,
+            'longitude' => 7.3986,
+        ]);
+        $gig->shouldReceive('calculateDeliveryFee')
+            ->twice()
+            ->with(3, 483, 1.0, GigLogisticsService::PICKUP_SERVICE_CENTRE, 9.0765, 7.3986)
+            ->andReturn(['fee' => 7475.50]);
+
+        $quoteRes = $this->actingAs($user, 'api')->postJson('/api/v1/checkout/quote', [
+            'cart_id' => $cart->id,
+            'delivery_method' => 'gig',
+            'pickup_type' => GigLogisticsService::PICKUP_SERVICE_CENTRE,
+            'gig_station_id' => 3,
+            'gig_service_centre_id' => 483,
+            'recipient_name' => 'Chidi Okonkwo',
+            'recipient_phone' => '08099998888',
+            'payment_method' => 'card',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.shipping.pickup_type', 1)
+            ->assertJsonPath('data.shipping.fee', '7475.50')
+            ->assertJsonPath('data.shipping.service_centre_name', 'Wuse II Centre');
+
+        $this->actingAs($user, 'api')->postJson('/api/v1/orders', [
+            'quote_id' => $quoteRes->json('data.quote_id'),
+            'payment_method' => 'card',
+            'contact_email' => $user->email,
+        ], ['Idempotency-Key' => 'gig-direct-pickup-order'])
+            ->assertCreated()
+            ->assertJsonPath('data.delivery_method', 'gig')
+            ->assertJsonPath('data.shipping_address.gig_station_id', 3)
+            ->assertJsonPath('data.shipping_address.gig_service_centre_id', 483)
+            ->assertJsonPath('data.shipping_address.recipient_name', 'Chidi Okonkwo')
+            ->assertJsonPath('data.shipping_address.line1', '12 Aminu Kano Crescent, Wuse II');
+    }
+
+    public function test_sender_coordinates_are_part_of_gig_fee_cache_key(): void
+    {
+        config([
+            'services.gig.base_url' => 'https://gig.test',
+            'services.gig.email' => 'test@example.test',
+            'services.gig.password' => 'test-fixture-password',
+            'services.gig.sender_station_id' => 4,
+            'services.gig.sender_latitude' => 6.5774,
+            'services.gig.sender_longitude' => 3.3212,
+        ]);
+        Cache::flush();
+        Http::preventStrayRequests();
+        Http::fake([
+            'gig.test/login' => Http::response(['data' => ['access-token' => 'test-token']]),
+            'gig.test/localstations/get' => Http::response(['data' => [
+                ['StationId' => 4, 'StationName' => 'LAGOS', 'StationCode' => 'LOS'],
+            ]]),
+            'gig.test/servicecentresbystation*' => Http::response(['data' => [
+                ['ServiceCentreId' => 440, 'ServiceCentreName' => 'Ikeja', 'Latitude' => 6.6018, 'Longitude' => 3.3515],
+            ]]),
+            'gig.test/price/v3' => Http::sequence()
+                ->push(['data' => ['GrandTotal' => 3800]])
+                ->push(['data' => ['GrandTotal' => 7700]]),
+        ]);
+
+        $gig = app(GigLogisticsService::class);
+        $this->assertSame(3800.0, $gig->calculateDeliveryFee(4, null, 1.0, 0, 6.6018, 3.3515)['fee']);
+
+        config([
+            'services.gig.sender_latitude' => 6.4510,
+            'services.gig.sender_longitude' => 3.4844,
+        ]);
+        $this->assertSame(7700.0, $gig->calculateDeliveryFee(4, null, 1.0, 0, 6.6018, 3.3515)['fee']);
+    }
+
     private function paidOrder(): Order
     {
         $customer = User::factory()->create();

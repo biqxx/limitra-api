@@ -86,6 +86,13 @@ return [
         'fee_cache_ttl' => ($v = env('GIG_FEE_CACHE_TTL')) !== null && $v !== '' ? (int) $v : 3600,
     ],
 
+    'google_maps' => [
+        'api_key' => env('GOOGLE_MAPS_API_KEY', ''),
+        'timeout' => ($v = env('GOOGLE_MAPS_TIMEOUT')) !== null && $v !== '' ? (int) $v : 10,
+        'cache_ttl' => ($v = env('GOOGLE_MAPS_CACHE_TTL')) !== null && $v !== '' ? (int) $v : 86400,
+        'nominatim_fallback' => filter_var(env('GOOGLE_MAPS_NOMINATIM_FALLBACK', true), FILTER_VALIDATE_BOOLEAN),
+    ],
+
     'exchange_rates' => [
         'base_url' => env('EXCHANGE_RATE_API_URL', 'https://open.er-api.com/v6'),
         'naira_markup' => (float) env('EXCHANGE_RATE_NAIRA_MARKUP', 100),

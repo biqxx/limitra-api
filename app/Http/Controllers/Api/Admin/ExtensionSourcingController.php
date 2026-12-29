@@ -15,6 +15,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use OpenApi\Attributes as OA;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Throwable;
 use UnexpectedValueException;
 
@@ -447,5 +448,18 @@ class ExtensionSourcingController extends BaseController
         }
 
         return $score;
+    }
+
+    public function downloadExtension(): JsonResponse|BinaryFileResponse
+    {
+        $path = resource_path('extension/limitra-product-sourcer.zip');
+        if (! is_file($path)) {
+            return $this->error('Packaged extension archive is not available.', 404);
+        }
+
+        return response()->download($path, 'limitra-product-sourcer.zip', [
+            'Content-Type' => 'application/zip',
+            'Cache-Control' => 'no-store, private',
+        ]);
     }
 }

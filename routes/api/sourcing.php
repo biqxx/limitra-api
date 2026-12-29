@@ -27,6 +27,8 @@ Route::middleware(['auth:api', 'active.session', 'permission:catalog.sourcing'])
         Route::post('extension-import-with-discount', [ExtensionSourcingController::class, 'import'])
             ->middleware('throttle:30,1')
             ->name('extension.import-discount');
+        Route::get('extension-download', [ExtensionSourcingController::class, 'downloadExtension'])
+            ->name('extension.download');
         Route::get('update-queue', [ProductUpdateQueueController::class, 'index'])
             ->name('update-queue.index');
         Route::post('update-queue', [ProductUpdateQueueController::class, 'enqueue'])

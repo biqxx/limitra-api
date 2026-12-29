@@ -233,6 +233,17 @@ class SupplierProductImportService
             throw new UnexpectedValueException('The queued supplier source is no longer attached to a product.');
         }
 
+        // Snapshot any active or scheduled discount (including admin-applied or timed discounts)
+        // so supplier price refreshes recalculate from the regular price and preserve the discount.
+        $hadDiscount = $product->compare_at_price !== null
+            && (float) $product->compare_at_price > (float) $product->price
+            && (float) $product->price > 0;
+        $discountRatio = $hadDiscount
+            ? ((float) $product->price / (float) $product->compare_at_price)
+            : null;
+        $discountStartsAt = $hadDiscount ? $product->discount_starts_at : null;
+        $discountEndsAt = $hadDiscount ? $product->discount_ends_at : null;
+
         $existingSnapshot = is_array($source->source_snapshot) ? $source->source_snapshot : [];
         $weightLb = isset($supplierProduct['weight_lb']) && is_numeric($supplierProduct['weight_lb']) && (float) $supplierProduct['weight_lb'] > 0
             ? (float) $supplierProduct['weight_lb']
@@ -294,6 +305,26 @@ class SupplierProductImportService
                 && $quote->status === 'proposed'
                 && (float) ($quote->proposed_price_ngn ?? 0) > 0) {
                 $this->pricing->approve($source, $admin, $quote->id);
+            }
+
+            if ($hadDiscount && $discountRatio !== null && $discountRatio > 0 && $discountRatio < 1) {
+                $freshProduct = $product->fresh();
+                // Only re-apply if approve()/storeQuote() didn't already keep an import discount
+                $alreadyDiscounted = $freshProduct->compare_at_price !== null
+                    && (float) $freshProduct->compare_at_price > (float) $freshProduct->price;
+                if (! $alreadyDiscounted) {
+                    $regularPrice = (float) $freshProduct->price;
+                    $salePrice = round($regularPrice * $discountRatio, 2);
+                    if ($regularPrice > 0 && $salePrice > 0 && $salePrice < $regularPrice) {
+                        $freshProduct->update([
+                            'price' => number_format($salePrice, 2, '.', ''),
+                            'compare_at_price' => number_format($regularPrice, 2, '.', ''),
+                            'discount_starts_at' => $discountStartsAt,
+                            'discount_ends_at' => $discountEndsAt,
+                        ]);
+                        $freshProduct->applyDiscountToVariants($regularPrice, $salePrice);
+                    }
+                }
             }
 
             $product->recordEditor($admin->id);

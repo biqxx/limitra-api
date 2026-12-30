@@ -81,17 +81,144 @@ class AIProductSearchToolsTest extends TestCase
         $tool = app(SearchProductsTool::class);
         $results = $tool->execute(['query' => 'Limitra Gadget'], new ToolContext(null, 1, 'web'));
 
-        $this->assertCount(25, $results);
-        $this->assertArrayHasKey('description_excerpt', $results[0]);
-        $this->assertArrayHasKey('signals', $results[0]);
-        $this->assertArrayHasKey('popular', $results[0]['signals']);
-        $this->assertArrayHasKey('in_user_history', $results[0]['signals']);
-        $this->assertArrayNotHasKey('stock', $results[0]);
-        $this->assertArrayNotHasKey('sku', $results[0]);
-        $this->assertArrayNotHasKey('uploaded_by', $results[0]);
-        $this->assertArrayNotHasKey('order_count', $results[0]['signals']);
-        $this->assertArrayNotHasKey('cart_count', $results[0]['signals']);
-        $this->assertArrayNotHasKey('favourite_count', $results[0]['signals']);
+        $this->assertSame(30, $results['total_matches']);
+        $this->assertSame(30, $results['remaining_matches']);
+        $this->assertSame(25, $results['returned_count']);
+        $this->assertSame(0, $results['offset']);
+        $this->assertSame(25, $results['limit']);
+        $this->assertTrue($results['has_more']);
+        $this->assertSame(25, $results['next_offset']);
+        $this->assertCount(25, $results['products']);
+        $this->assertArrayHasKey('description_excerpt', $results['products'][0]);
+        $this->assertArrayHasKey('signals', $results['products'][0]);
+        $this->assertArrayHasKey('popular', $results['products'][0]['signals']);
+        $this->assertArrayHasKey('in_user_history', $results['products'][0]['signals']);
+        $this->assertArrayNotHasKey('stock', $results['products'][0]);
+        $this->assertArrayNotHasKey('sku', $results['products'][0]);
+        $this->assertArrayNotHasKey('uploaded_by', $results['products'][0]);
+        $this->assertArrayNotHasKey('order_count', $results['products'][0]['signals']);
+        $this->assertArrayNotHasKey('cart_count', $results['products'][0]['signals']);
+        $this->assertArrayNotHasKey('favourite_count', $results['products'][0]['signals']);
+    }
+
+    public function test_search_products_supports_custom_limit_up_to_100_counts_and_exclusions(): void
+    {
+        $category = Category::create(['name' => 'Smartphones', 'slug' => 'smartphones-paging']);
+        for ($i = 1; $i <= 45; $i++) {
+            Product::create([
+                'category_id' => $category->id,
+                'name' => "Nova Phone Series {$i}",
+                'slug' => "nova-phone-series-{$i}",
+                'sku' => "NOVA-{$i}",
+                'brand' => 'Nova',
+                'description' => "Reliable Android smartphone variant {$i} with long battery life.",
+                'price' => 150000 + ($i * 1000),
+                'stock' => 5,
+                'status' => 'active',
+            ]);
+        }
+
+        $tool = app(SearchProductsTool::class);
+        $context = new ToolContext(null, 1, 'web');
+
+        $firstPage = $tool->execute([
+            'query' => 'Nova Phone',
+            'limit' => 40,
+            'sort' => 'price_asc',
+        ], $context);
+
+        $this->assertSame(45, $firstPage['total_matches']);
+        $this->assertSame(45, $firstPage['remaining_matches']);
+        $this->assertSame(40, $firstPage['returned_count']);
+        $this->assertTrue($firstPage['has_more']);
+        $this->assertSame(40, $firstPage['next_offset']);
+        $this->assertCount(40, $firstPage['products']);
+
+        $firstIds = array_column($firstPage['products'], 'id');
+        $afterExclude = $tool->execute([
+            'query' => 'Nova Phone',
+            'limit' => 40,
+            'exclude_product_ids' => $firstIds,
+            'sort' => 'price_asc',
+        ], $context);
+
+        $this->assertSame(45, $afterExclude['total_matches']);
+        $this->assertSame(5, $afterExclude['remaining_matches']);
+        $this->assertSame(5, $afterExclude['returned_count']);
+        $this->assertFalse($afterExclude['has_more']);
+        $this->assertNull($afterExclude['next_offset']);
+        $this->assertSame([], array_intersect($firstIds, array_column($afterExclude['products'], 'id')));
+
+        $offsetPage = $tool->execute([
+            'query' => 'Nova Phone',
+            'limit' => 10,
+            'offset' => 40,
+            'sort' => 'price_asc',
+        ], $context);
+
+        $this->assertSame(5, $offsetPage['returned_count']);
+        $this->assertFalse($offsetPage['has_more']);
+        $this->assertSame(array_column($afterExclude['products'], 'id'), array_column($offsetPage['products'], 'id'));
+    }
+
+    public function test_search_products_collapses_near_duplicate_listings(): void
+    {
+        $category = Category::create(['name' => 'Smartphones', 'slug' => 'smartphones-dedupe']);
+        Product::create([
+            'category_id' => $category->id,
+            'name' => 'Huness 14 PM Unlocked Smartphone | 6800mAh Battery, 108MP Camera, 512GB Storage',
+            'slug' => 'huness-14-pm-1',
+            'sku' => 'HUN-1',
+            'brand' => 'Huness',
+            'price' => 311015,
+            'stock' => 5,
+            'status' => 'active',
+        ]);
+        Product::create([
+            'category_id' => $category->id,
+            'name' => 'Huness 14 PM Unlocked Smartphone | 6800mAh Battery | 512GB Storage',
+            'slug' => 'huness-14-pm-2',
+            'sku' => 'HUN-2',
+            'brand' => 'Huness',
+            'price' => 311015,
+            'stock' => 5,
+            'status' => 'active',
+            'images' => ['https://cdn.example.com/huness.jpg'],
+        ]);
+        Product::create([
+            'category_id' => $category->id,
+            'name' => 'Huness 14 PM Unlocked Smartphone: 6800mAh Battery, 512GB Storage, 108MP Camera',
+            'slug' => 'huness-14-pm-3',
+            'sku' => 'HUN-3',
+            'brand' => 'Huness',
+            'price' => 311015,
+            'stock' => 5,
+            'status' => 'active',
+        ]);
+        $xiaomi = Product::create([
+            'category_id' => $category->id,
+            'name' => 'Xiaomi Redmi Note 11 Pro 5G 128GB',
+            'slug' => 'xiaomi-redmi-note-11-pro',
+            'sku' => 'XIA-1',
+            'brand' => 'Xiaomi',
+            'price' => 393550,
+            'stock' => 5,
+            'status' => 'active',
+        ]);
+
+        $results = app(SearchProductsTool::class)->execute(['category' => 'smartphones-dedupe'], new ToolContext(null, 1, 'web'));
+
+        $this->assertSame(4, $results['total_matches']);
+        $this->assertSame(2, $results['returned_count']);
+        $this->assertFalse($results['has_more']);
+        $this->assertContains($xiaomi->id, array_column($results['products'], 'id'));
+
+        $hunessRows = array_values(array_filter(
+            $results['products'],
+            static fn (array $p): bool => $p['brand'] === 'Huness',
+        ));
+        $this->assertCount(1, $hunessRows);
+        $this->assertSame('https://cdn.example.com/huness.jpg', $hunessRows[0]['image_url']);
     }
 
     public function test_ai_product_tools_strip_internal_fields_and_specs(): void
@@ -261,22 +388,22 @@ class AIProductSearchToolsTest extends TestCase
             'max_price' => 50000,
         ], $context);
 
-        $this->assertCount(1, $filtered);
-        $this->assertSame($jblPremium->id, $filtered[0]['id']);
-        $this->assertSame('https://cdn.example.com/jbl-520.jpg', $filtered[0]['image_url']);
+        $this->assertCount(1, $filtered['products']);
+        $this->assertSame($jblPremium->id, $filtered['products'][0]['id']);
+        $this->assertSame('https://cdn.example.com/jbl-520.jpg', $filtered['products'][0]['image_url']);
 
         // Relevance sort prioritizes prefix/title match ahead of case; price_asc sorts by price.
         $byRelevance = $tool->execute([
             'query' => 'JBL Tune',
             'sort' => 'relevance',
         ], $context);
-        $this->assertSame($jblPremium->id, $byRelevance[0]['id']);
+        $this->assertSame($jblPremium->id, $byRelevance['products'][0]['id']);
 
         $byPrice = $tool->execute([
             'query' => 'JBL',
             'sort' => 'price_asc',
         ], $context);
-        $this->assertSame([$jblBudget->id, $jblPremium->id], array_column($byPrice, 'id'));
+        $this->assertSame([$jblBudget->id, $jblPremium->id], array_column($byPrice['products'], 'id'));
     }
 
     public function test_product_search_service_brand_and_relevance_helpers_generate_postgres_trgm_sql(): void

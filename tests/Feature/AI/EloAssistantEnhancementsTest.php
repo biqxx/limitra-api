@@ -9,9 +9,11 @@ use App\AI\Data\AgentResponse;
 use App\AI\Data\ToolContext;
 use App\AI\Tools\CheckOrderStatusTool;
 use App\AI\Tools\EscalateToAdminTool;
+use App\AI\Tools\GetAlternativeProductsTool;
 use App\AI\Tools\SearchKnowledgeBaseTool;
 use App\Http\Middleware\TrackAnalytics;
 use App\Models\AI\Conversation;
+use App\Models\AI\ConversationMessage;
 use App\Models\AI\KnowledgeDocument;
 use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
@@ -23,6 +25,7 @@ use App\Models\Product\Product;
 use App\Models\Support\SupportTicket;
 use App\Models\User;
 use App\Notifications\AdminAiEscalationNotification;
+use App\Services\AI\WebConversationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Notification;
 use Tests\TestCase;
@@ -340,5 +343,138 @@ class EloAssistantEnhancementsTest extends TestCase
         ], ToolContext::fromConversation($guestConvo));
         $this->assertFalse($guestAsk['escalated']);
         $this->assertTrue($guestAsk['needs_contact_email']);
+    }
+
+    public function test_tool_output_resolves_cross_turn_products_even_when_omitted_from_marker(): void
+    {
+        $user = User::factory()->create(['role' => 'user', 'status' => 'active']);
+        $convo = Conversation::create(['user_id' => $user->id, 'platform' => 'web', 'status' => 'open']);
+
+        ConversationMessage::create(['conversation_id' => $convo->id, 'role' => 'user', 'content' => 'Phones under 400k']);
+        ConversationMessage::create([
+            'conversation_id' => $convo->id,
+            'role' => 'tool',
+            'tool_results' => [[
+                'name' => 'search_products',
+                'result' => [
+                    'total_matches' => 10,
+                    'products' => [
+                        ['id' => 10, 'name' => 'C25 Unlocked Phone 6.5 FHD', 'brand' => 'Echoamo', 'price' => 351305],
+                        ['id' => 11, 'name' => '25 Ultra Unlocked Phone 6.8', 'brand' => 'ExAchat', 'price' => 370940],
+                    ],
+                ],
+            ]],
+        ]);
+        ConversationMessage::create(['conversation_id' => $convo->id, 'role' => 'assistant', 'content' => 'Earlier picks.']);
+
+        $turn2Request = ConversationMessage::create(['conversation_id' => $convo->id, 'role' => 'user', 'content' => 'Find more']);
+        ConversationMessage::create([
+            'conversation_id' => $convo->id,
+            'role' => 'tool',
+            'tool_results' => [[
+                'name' => 'get_alternative_products',
+                'result' => [
+                    'total_matches' => 1,
+                    'products' => [
+                        ['id' => 20, 'name' => 'Apple iPhone 11 128GB White - Unlocked (Renewed)', 'brand' => 'Apple', 'price' => 390235, 'image_url' => 'https://cdn.example.com/ip11.jpg'],
+                    ],
+                ],
+            ]],
+        ]);
+        $turn2Assistant = ConversationMessage::create([
+            'conversation_id' => $convo->id,
+            'role' => 'assistant',
+            'content' => "More options:\n1. Echoamo C25 — ₦351,305\n2. Apple iPhone 11 128GB White (Renewed) — ₦390,235\n[[PRODUCT_IDS:20]]",
+        ]);
+
+        $output = app(WebConversationService::class)->toolOutput($turn2Request, $turn2Assistant);
+
+        $this->assertSame([10, 20], array_column($output['products'], 'id'));
+        $this->assertStringNotContainsString('PRODUCT_IDS', (string) $output['cleaned_content']);
+    }
+
+    public function test_tool_output_deduplicates_near_identical_cards_and_reconciles_missing_models(): void
+    {
+        $user = User::factory()->create(['role' => 'user', 'status' => 'active']);
+        $convo = Conversation::create(['user_id' => $user->id, 'platform' => 'web', 'status' => 'open']);
+
+        $request = ConversationMessage::create(['conversation_id' => $convo->id, 'role' => 'user', 'content' => 'More phones']);
+        ConversationMessage::create([
+            'conversation_id' => $convo->id,
+            'role' => 'tool',
+            'tool_results' => [[
+                'name' => 'search_products',
+                'result' => [
+                    'total_matches' => 5,
+                    'products' => [
+                        ['id' => 301, 'name' => 'Huness 14 PM Unlocked Smartphone | 6800mAh Battery, 108MP Camera', 'brand' => 'Huness', 'price' => 311015],
+                        ['id' => 302, 'name' => 'Huness 14 PM Unlocked Smartphone | 6800mAh Battery | 512GB Storage', 'brand' => 'Huness', 'price' => 311015, 'image_url' => 'https://cdn.example.com/huness.jpg'],
+                        ['id' => 303, 'name' => 'Huness 14 PM Unlocked Smartphone: 6800mAh Battery, 512GB Storage', 'brand' => 'Huness', 'price' => 311015],
+                        ['id' => 304, 'name' => 'Xiaomi Redmi Note 11 Pro 5G 128GB', 'brand' => 'Xiaomi', 'price' => 393550],
+                        ['id' => 305, 'name' => 'OYKOSE 26 Ultra 16GB+512GB Android 15', 'brand' => 'OYKOSE', 'price' => 290700],
+                    ],
+                ],
+            ]],
+        ]);
+        $assistant = ConversationMessage::create([
+            'conversation_id' => $convo->id,
+            'role' => 'assistant',
+            'content' => "Wider spread:\n- Huness 14 PM — ₦311,015\n- Xiaomi Redmi Note 11 Pro 5G 128GB — ₦393,550\n- OYKOSE 26 Ultra — ₦290,700\n[[PRODUCT_IDS:301,302,303]]",
+        ]);
+
+        $output = app(WebConversationService::class)->toolOutput($request, $assistant);
+        $ids = array_column($output['products'], 'id');
+
+        $this->assertCount(3, $ids);
+        $this->assertContains(301, $ids);
+        $this->assertNotContains(302, $ids);
+        $this->assertNotContains(303, $ids);
+        $this->assertSame([301, 304, 305], $ids);
+    }
+
+    public function test_get_alternative_products_returns_images_discounts_and_respects_exclusions(): void
+    {
+        $category = Category::create(['name' => 'Phones', 'slug' => 'phones-alt']);
+        $base = Product::create([
+            'category_id' => $category->id,
+            'name' => 'Base Phone',
+            'slug' => 'base-phone',
+            'brand' => 'Alpha',
+            'price' => 200000,
+            'stock' => 5,
+            'status' => 'active',
+        ]);
+        $excluded = Product::create([
+            'category_id' => $category->id,
+            'name' => 'Excluded Alt Phone',
+            'slug' => 'excluded-alt-phone',
+            'brand' => 'Beta',
+            'price' => 210000,
+            'stock' => 5,
+            'status' => 'active',
+        ]);
+        $alt = Product::create([
+            'category_id' => $category->id,
+            'name' => 'Included Alt Phone',
+            'slug' => 'included-alt-phone',
+            'brand' => 'Gamma',
+            'price' => 180000,
+            'compare_at_price' => 220000,
+            'stock' => 5,
+            'status' => 'active',
+            'images' => ['https://cdn.example.com/gamma.jpg'],
+        ]);
+
+        $result = (new GetAlternativeProductsTool)->execute([
+            'product_id' => $base->id,
+            'exclude_product_ids' => [$excluded->id],
+        ], new ToolContext(null, 1, 'web'));
+
+        $this->assertSame(1, $result['total_matches']);
+        $this->assertSame(1, $result['returned_count']);
+        $this->assertSame($alt->id, $result['products'][0]['id']);
+        $this->assertSame('https://cdn.example.com/gamma.jpg', $result['products'][0]['image_url']);
+        $this->assertSame(220000.0, $result['products'][0]['compare_at_price']);
+        $this->assertGreaterThan(0, $result['products'][0]['discount_percentage']);
     }
 }

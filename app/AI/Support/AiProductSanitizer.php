@@ -89,4 +89,21 @@ class AiProductSanitizer
             'in_stock' => (int) $v->stock > 0,
         ])->values()->all();
     }
+
+    public static function listingDedupeKey(string $name, ?string $brand, float $price, ?int $fallbackId = null): string
+    {
+        $normBrand = (string) (preg_replace('/[^\p{L}\p{N}]+/u', '', mb_strtolower(trim((string) $brand))) ?? '');
+        $rawTokens = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower(trim($name)), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $tokens = array_values(array_filter(
+            $rawTokens,
+            static fn (string $token): bool => mb_strlen($token) >= 2 || ctype_digit($token),
+        ));
+        $stem = implode(' ', array_slice($tokens, 0, 5));
+
+        if ($stem === '') {
+            return 'id:'.($fallbackId ?? spl_object_id((object) []));
+        }
+
+        return $normBrand.'|'.(int) round($price).'|'.$stem;
+    }
 }

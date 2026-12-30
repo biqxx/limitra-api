@@ -31,7 +31,7 @@ class SearchProductsTool implements Tool
     {
         return [
             'name' => $this->getName(),
-            'description' => 'Unified smart product search returning up to 25 best-matching active products ranked by fuzzy/full-text relevance (name, description, brand, category, subcategory, specs, variants) blended with popularity and the user\'s personal history. Call once, review the 25 candidates carefully, and recommend the best 3 (maximum 5) to the customer. Always end your final reply with [[PRODUCT_IDS:id1,id2,id3]] (prefer 3, max 5) or [[PRODUCT_IDS:none]] if asking a clarifying question.',
+            'description' => 'Unified smart product search returning { total_matches, remaining_matches, returned_count, offset, limit, has_more, next_offset, products } ranked by fuzzy/full-text relevance (name, description, brand, category, subcategory, specs, variants) blended with popularity and the user\'s personal history. Choose `limit` from 1 to 100 (default 25) based on query breadth (e.g. 40-100 for broad/diverse categories like smartphones, laptops, shoes, or fragrances; 15-25 for specific model searches). For follow-ups ("find more", "more", "other options"), pass `exclude_product_ids` with all previously shown product IDs (and `offset` if needed) so you return genuinely new products. Review candidates carefully and recommend the best 3 (maximum 5). Always end your final reply with [[PRODUCT_IDS:id1,id2,id3]] matching every product listed in your reply 1-for-1 in exact order, or [[PRODUCT_IDS:none]] if asking a clarifying question.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -48,7 +48,13 @@ class SearchProductsTool implements Tool
                         'enum' => ['relevance', 'price_asc', 'price_desc', 'rating', 'newest'],
                         'description' => 'Sort order for results (default "relevance" blends fuzzy match with popularity and user history)',
                     ],
-                    'limit' => ['type' => 'integer', 'description' => 'Maximum number of candidates to return for review (1-25, default 25)'],
+                    'limit' => ['type' => 'integer', 'description' => 'Maximum number of candidates to return for review (1-100, default 25)'],
+                    'offset' => ['type' => 'integer', 'description' => 'Number of ranked candidates to skip for pagination (0-500, default 0)'],
+                    'exclude_product_ids' => [
+                        'type' => 'array',
+                        'items' => ['type' => 'integer'],
+                        'description' => 'Product IDs already shown earlier in this conversation to exclude so follow-up searches return fresh options.',
+                    ],
                 ],
                 'required' => [],
             ],
@@ -61,7 +67,16 @@ class SearchProductsTool implements Tool
             ? (bool) $arguments['in_stock_only']
             : true;
 
-        $limit = min(max((int) ($arguments['limit'] ?? 25), 1), 25);
+        $limit = min(max((int) ($arguments['limit'] ?? 25), 1), 100);
+        $offset = min(max((int) ($arguments['offset'] ?? 0), 0), 500);
+        $excludeIds = array_slice(
+            array_values(array_unique(array_filter(
+                array_map('intval', is_array($arguments['exclude_product_ids'] ?? null) ? $arguments['exclude_product_ids'] : []),
+                static fn (int $id): bool => $id > 0,
+            ))),
+            0,
+            200,
+        );
         $sort = (string) ($arguments['sort'] ?? 'relevance');
 
         $query = Product::query()
@@ -168,6 +183,28 @@ class SearchProductsTool implements Tool
             });
         }
 
+        $totalMatches = (clone $query)->count();
+
+        if ($excludeIds !== []) {
+            $query->whereNotIn('products.id', $excludeIds);
+            $remainingMatches = (clone $query)->count();
+        } else {
+            $remainingMatches = $totalMatches;
+        }
+
+        if ($remainingMatches === 0) {
+            return [
+                'total_matches' => $totalMatches,
+                'remaining_matches' => 0,
+                'returned_count' => 0,
+                'offset' => $offset,
+                'limit' => $limit,
+                'has_more' => false,
+                'next_offset' => null,
+                'products' => [],
+            ];
+        }
+
         $columns = [
             'id', 'name', 'slug', 'brand', 'description', 'price', 'compare_at_price',
             'discount_starts_at', 'discount_ends_at', 'is_featured', 'is_bestseller',
@@ -183,7 +220,8 @@ class SearchProductsTool implements Tool
                 'rating' => $query->orderByDesc('average_rating')->orderByDesc('review_count'),
                 'newest' => $query->latest('id'),
             };
-            $candidates = $query->limit($limit)->get($columns);
+            $fetchSize = min(250, $offset + $limit + 40);
+            $candidates = $query->limit($fetchSize)->get($columns);
         } else {
             if ($rawQuery !== '') {
                 $this->search->applyProductRelevanceOrder($query, $rawQuery, includeAdminFields: false);
@@ -194,11 +232,21 @@ class SearchProductsTool implements Tool
                 ->orderByDesc('average_rating')
                 ->latest('id');
 
-            $candidates = $query->limit(100)->get($columns);
+            $fetchSize = max(100, min(250, $offset + ($limit * 2)));
+            $candidates = $query->limit($fetchSize)->get($columns);
         }
 
         if ($candidates->isEmpty()) {
-            return [];
+            return [
+                'total_matches' => $totalMatches,
+                'remaining_matches' => $remainingMatches,
+                'returned_count' => 0,
+                'offset' => $offset,
+                'limit' => $limit,
+                'has_more' => false,
+                'next_offset' => null,
+                'products' => [],
+            ];
         }
 
         $candidateIds = $candidates->pluck('id')->all();
@@ -276,37 +324,84 @@ class SearchProductsTool implements Tool
                 ];
             });
 
-            $products = $scored
+            $orderedProducts = $scored
                 ->sortByDesc('score')
-                ->take($limit)
                 ->pluck('product')
                 ->values();
         } else {
-            $products = $candidates->take($limit)->values();
+            $orderedProducts = $candidates->values();
         }
 
-        return $products->map(fn (Product $p): array => [
-            'id' => $p->id,
-            'name' => $p->name,
-            'slug' => $p->slug,
-            'brand' => $p->brand,
-            'price' => (float) $p->effectivePrice(),
-            'compare_at_price' => $p->effectiveCompareAtPrice() !== null ? (float) $p->effectiveCompareAtPrice() : null,
-            'discount_percentage' => $p->discountPercentage(),
-            'in_stock' => (int) $p->stock > 0 || $p->variants->contains(fn ($v): bool => (int) $v->stock > 0),
-            'average_rating' => (float) $p->average_rating,
-            'review_count' => (int) ($p->review_count ?? 0),
-            'category' => $p->category?->name,
-            'subcategory' => $p->subcategory?->name,
-            'image_url' => $this->primaryImageUrl($p),
-            'description_excerpt' => AiProductSanitizer::cleanDescription($p->description, 220),
-            'specifications' => AiProductSanitizer::filterSpecifications($p->specifications, includeGroup: false, limit: 6),
-            'variants' => AiProductSanitizer::mapVariants($p, 8),
-            'signals' => [
-                'popular' => (bool) ($p->is_bestseller || ($soldMap[$p->id] ?? 0) > 0),
-                'in_user_history' => isset($historyLookup[$p->id]),
-            ],
-        ])->all();
+        // Collapse near-identical catalog duplicates while preserving rank order
+        // (and preferring a listing that has an image when the top duplicate lacks one).
+        $dedupedList = [];
+        $keyToIndex = [];
+        foreach ($orderedProducts as $candidate) {
+            $key = AiProductSanitizer::listingDedupeKey(
+                (string) $candidate->name,
+                $candidate->brand,
+                (float) $candidate->effectivePrice(),
+                (int) $candidate->id,
+            );
+
+            if (isset($keyToIndex[$key])) {
+                $idx = $keyToIndex[$key];
+                if ($this->primaryImageUrl($dedupedList[$idx]) === null && $this->primaryImageUrl($candidate) !== null) {
+                    $dedupedList[$idx] = $candidate;
+                }
+
+                continue;
+            }
+
+            $keyToIndex[$key] = count($dedupedList);
+            $dedupedList[] = $candidate;
+        }
+
+        $deduped = collect($dedupedList);
+        $products = $deduped->slice($offset, $limit)->values();
+        $returnedCount = $products->count();
+        $sqlExhausted = $candidates->count() < $fetchSize;
+        $hasMore = $sqlExhausted
+            ? (($offset + $returnedCount) < $deduped->count())
+            : (($offset + $returnedCount) < $remainingMatches);
+        $nextOffset = $hasMore ? ($offset + $returnedCount) : null;
+
+        // Compact per-item payloads dynamically when Elo fetches large candidate pools.
+        $descLimit = $limit > 60 ? 90 : ($limit > 30 ? 130 : 200);
+        $specLimit = $limit > 60 ? 3 : ($limit > 30 ? 4 : 6);
+        $variantLimit = $limit > 60 ? 4 : ($limit > 30 ? 5 : 8);
+
+        return [
+            'total_matches' => $totalMatches,
+            'remaining_matches' => $remainingMatches,
+            'returned_count' => $returnedCount,
+            'offset' => $offset,
+            'limit' => $limit,
+            'has_more' => $hasMore,
+            'next_offset' => $nextOffset,
+            'products' => $products->map(fn (Product $p): array => [
+                'id' => $p->id,
+                'name' => $p->name,
+                'slug' => $p->slug,
+                'brand' => $p->brand,
+                'price' => (float) $p->effectivePrice(),
+                'compare_at_price' => $p->effectiveCompareAtPrice() !== null ? (float) $p->effectiveCompareAtPrice() : null,
+                'discount_percentage' => $p->discountPercentage(),
+                'in_stock' => (int) $p->stock > 0 || $p->variants->contains(fn ($v): bool => (int) $v->stock > 0),
+                'average_rating' => (float) $p->average_rating,
+                'review_count' => (int) ($p->review_count ?? 0),
+                'category' => $p->category?->name,
+                'subcategory' => $p->subcategory?->name,
+                'image_url' => $this->primaryImageUrl($p),
+                'description_excerpt' => AiProductSanitizer::cleanDescription($p->description, $descLimit),
+                'specifications' => AiProductSanitizer::filterSpecifications($p->specifications, includeGroup: false, limit: $specLimit),
+                'variants' => AiProductSanitizer::mapVariants($p, $variantLimit),
+                'signals' => [
+                    'popular' => (bool) ($p->is_bestseller || ($soldMap[$p->id] ?? 0) > 0),
+                    'in_user_history' => isset($historyLookup[$p->id]),
+                ],
+            ])->all(),
+        ];
     }
 
     private function likeOperator(Builder $query): string

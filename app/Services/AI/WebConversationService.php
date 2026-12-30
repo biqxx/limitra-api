@@ -3,6 +3,7 @@
 namespace App\Services\AI;
 
 use App\AI\AgentService;
+use App\AI\Support\AiProductSanitizer;
 use App\Jobs\AI\ProcessAIMessageJob;
 use App\Models\AI\Conversation;
 use App\Models\AI\ConversationMessage;
@@ -11,6 +12,7 @@ use App\Models\User;
 use App\Services\Support\SupportTicketService;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -293,24 +295,18 @@ class WebConversationService
     /** @return array{products: array<int, mixed>, actions: array<int, array<string, mixed>>, cleaned_content: ?string} */
     public function toolOutput(ConversationMessage $request, ConversationMessage $assistant): array
     {
-        $candidates = collect();
+        $currentTurnCandidates = collect();
         $actions = collect();
-        $toolMessages = ConversationMessage::query()
+        $currentToolMessages = ConversationMessage::query()
             ->where('conversation_id', $request->conversation_id)
             ->where('role', 'tool')
             ->whereBetween('id', [$request->id, $assistant->id])
             ->get();
 
-        foreach ($toolMessages->flatMap(fn (ConversationMessage $message): array => $message->tool_results ?? []) as $entry) {
+        foreach ($currentToolMessages->flatMap(fn (ConversationMessage $message): array => $message->tool_results ?? []) as $entry) {
             $result = is_array($entry['result'] ?? null) ? $entry['result'] : [];
             $name = $entry['name'] ?? null;
-            if (is_array($result['products'] ?? null)) {
-                $candidates->push(...$result['products']);
-            } elseif (in_array($name, ['search_products', 'get_alternative_products'], true) && array_is_list($result)) {
-                $candidates->push(...$result);
-            } elseif ($name === 'get_product_details' && isset($result['id'])) {
-                $candidates->push($result);
-            }
+            $this->collectToolProducts($currentTurnCandidates, $name, $result);
 
             $action = match ($name) {
                 'add_to_cart', 'remove_from_cart' => isset($result['cart_id'])
@@ -336,8 +332,37 @@ class WebConversationService
             }
         }
 
-        $uniqueCandidates = $candidates
+        // Also index candidates surfaced earlier in the same conversation so
+        // follow-up turns ("find more") still render cards for re-cited products.
+        $priorCandidates = collect();
+        $priorToolMessages = ConversationMessage::query()
+            ->where('conversation_id', $request->conversation_id)
+            ->where('role', 'tool')
+            ->where('id', '<', $request->id)
+            ->latest('id')
+            ->limit(30)
+            ->get();
+
+        foreach ($priorToolMessages->flatMap(fn (ConversationMessage $message): array => $message->tool_results ?? []) as $entry) {
+            $result = is_array($entry['result'] ?? null) ? $entry['result'] : [];
+            $name = $entry['name'] ?? null;
+            $this->collectToolProducts($priorCandidates, $name, $result);
+        }
+
+        $uniqueCurrentCandidates = $currentTurnCandidates
             ->filter(fn (mixed $product): bool => is_array($product) && isset($product['id']))
+            ->unique('id')
+            ->values();
+
+        $currentTurnIds = [];
+        foreach ($uniqueCurrentCandidates as $candidate) {
+            $currentTurnIds[(string) $candidate['id']] = true;
+        }
+
+        $allCandidates = $uniqueCurrentCandidates
+            ->concat(
+                $priorCandidates->filter(fn (mixed $product): bool => is_array($product) && isset($product['id']))
+            )
             ->unique('id')
             ->values();
 
@@ -351,43 +376,89 @@ class WebConversationService
 
             $markerValue = trim((string) ($matches[1] ?? ''));
             if ($markerValue !== '' && strcasecmp($markerValue, 'none') !== 0) {
-                $candidateById = $uniqueCandidates->keyBy(fn (array $p): string => (string) $p['id']);
+                $candidateById = $allCandidates->keyBy(fn (array $p): string => (string) $p['id']);
                 $pickedIds = preg_split('/[\s,]+/', $markerValue, -1, PREG_SPLIT_NO_EMPTY) ?: [];
-                $seen = [];
+                $seenIds = [];
+                $seenDedupeKeys = [];
+                $pickedList = [];
+
                 foreach ($pickedIds as $pid) {
                     $pid = trim($pid);
-                    if (! ctype_digit($pid) || isset($seen[$pid]) || ! $candidateById->has($pid)) {
+                    if (! ctype_digit($pid) || isset($seenIds[$pid]) || ! $candidateById->has($pid)) {
                         continue;
                     }
-                    $seen[$pid] = true;
-                    $selectedProducts->push($candidateById->get($pid));
-                    if ($selectedProducts->count() >= 5) {
-                        break;
+                    $candidate = $candidateById->get($pid);
+                    $dedupeKey = $this->productDedupeKey($candidate);
+                    if (isset($seenDedupeKeys[$dedupeKey])) {
+                        continue;
+                    }
+                    $seenIds[$pid] = true;
+                    $seenDedupeKeys[$dedupeKey] = true;
+                    $pickedList[] = $candidate;
+                }
+
+                // Reconcile any products explicitly listed in the reply text but omitted from the marker.
+                $mentionedMatches = $this->matchMentionedProducts($cleanedContent, $allCandidates, $currentTurnIds);
+                $offsetByKey = [];
+                foreach ($mentionedMatches as $mm) {
+                    $mProduct = $mm['product'];
+                    $mKey = $this->productDedupeKey($mProduct);
+                    $offsetByKey[$mKey] = $mm['offset'];
+                    $mId = (string) $mProduct['id'];
+
+                    if (isset($seenIds[$mId]) || isset($seenDedupeKeys[$mKey])) {
+                        continue;
+                    }
+                    $seenIds[$mId] = true;
+                    $seenDedupeKeys[$mKey] = true;
+                    $pickedList[] = $mProduct;
+                }
+
+                if ($pickedList !== []) {
+                    $allHaveOffsets = true;
+                    foreach ($pickedList as $item) {
+                        if (! array_key_exists($this->productDedupeKey($item), $offsetByKey)) {
+                            $allHaveOffsets = false;
+                            break;
+                        }
+                    }
+
+                    if ($allHaveOffsets) {
+                        usort($pickedList, function (array $a, array $b) use ($offsetByKey): int {
+                            return $offsetByKey[$this->productDedupeKey($a)] <=> $offsetByKey[$this->productDedupeKey($b)];
+                        });
                     }
                 }
+
+                $selectedProducts = collect($pickedList)->take(5)->values();
             }
         } else {
             // Fallback when a model omits the [[PRODUCT_IDS:...]] marker.
-            $lowerContent = mb_strtolower($rawContent);
-            $matched = [];
-            foreach ($uniqueCandidates as $p) {
-                $offset = $this->findProductMentionOffset($p, $rawContent, $lowerContent);
-                if ($offset !== null) {
-                    $matched[] = ['offset' => $offset, 'product' => $p];
-                }
-            }
+            $matched = $this->matchMentionedProducts($rawContent, $allCandidates, $currentTurnIds);
 
             if ($matched !== []) {
-                usort($matched, static fn (array $a, array $b): int => $a['offset'] <=> $b['offset']);
                 $selectedProducts = collect($matched)->take(5)->pluck('product')->values();
             } elseif (
-                $uniqueCandidates->count() > 1
+                $uniqueCurrentCandidates->count() > 1
                 && str_ends_with(trim($rawContent), '?')
                 && ! preg_match('/₦|NGN|\bN\s?\d/i', $rawContent)
             ) {
                 $selectedProducts = collect();
             } else {
-                $selectedProducts = $uniqueCandidates->take(3);
+                $seenDedupeKeys = [];
+                $fallback = [];
+                foreach ($uniqueCurrentCandidates as $candidate) {
+                    $key = $this->productDedupeKey($candidate);
+                    if (isset($seenDedupeKeys[$key])) {
+                        continue;
+                    }
+                    $seenDedupeKeys[$key] = true;
+                    $fallback[] = $candidate;
+                    if (count($fallback) >= 3) {
+                        break;
+                    }
+                }
+                $selectedProducts = collect($fallback);
             }
         }
 
@@ -399,19 +470,113 @@ class WebConversationService
     }
 
     /**
-     * Find the character offset where a candidate product is mentioned in the
-     * assistant reply — handles exact names as well as paraphrased long titles
-     * identified by exact price plus brand or significant title token overlap.
-     *
+     * @param  Collection<int, mixed>  $target
+     * @param  array<string, mixed>  $result
+     */
+    private function collectToolProducts(Collection $target, ?string $name, array $result): void
+    {
+        if (is_array($result['products'] ?? null)) {
+            $target->push(...$result['products']);
+        } elseif (in_array($name, ['search_products', 'get_alternative_products'], true) && array_is_list($result)) {
+            $target->push(...$result);
+        } elseif ($name === 'get_product_details' && isset($result['id'])) {
+            $target->push($result);
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $product
      */
-    private function findProductMentionOffset(array $product, string $rawContent, string $lowerContent): ?int
+    private function productDedupeKey(array $product): string
+    {
+        return AiProductSanitizer::listingDedupeKey(
+            (string) ($product['name'] ?? ''),
+            isset($product['brand']) ? (string) $product['brand'] : null,
+            (float) ($product['price'] ?? 0),
+            isset($product['id']) ? (int) $product['id'] : null,
+        );
+    }
+
+    /**
+     * Find all distinct products mentioned in the reply text, collapsed by
+     * near-duplicate listing key and ordered by mention position.
+     *
+     * @param  Collection<int, array<string, mixed>>  $candidates
+     * @param  array<string, bool>  $currentTurnIds
+     * @return array<int, array{offset: int, quality: int, is_current: bool, has_image: bool, product: array<string, mixed>}>
+     */
+    private function matchMentionedProducts(string $rawContent, Collection $candidates, array $currentTurnIds): array
+    {
+        $lowerContent = mb_strtolower($rawContent);
+        $bestByKey = [];
+
+        foreach ($candidates as $p) {
+            $idStr = (string) ($p['id'] ?? '');
+            $isCurrent = isset($currentTurnIds[$idStr]);
+            $match = $this->findProductMentionMatch($p, $rawContent, $lowerContent, $isCurrent);
+            if ($match === null) {
+                continue;
+            }
+
+            $entry = [
+                'offset' => $match['offset'],
+                'quality' => $match['quality'],
+                'is_current' => $isCurrent,
+                'has_image' => ! empty($p['image_url']),
+                'product' => $p,
+            ];
+
+            $key = $this->productDedupeKey($p);
+            if (! isset($bestByKey[$key]) || $this->isBetterMentionMatch($entry, $bestByKey[$key])) {
+                $bestByKey[$key] = $entry;
+            }
+        }
+
+        $matched = array_values($bestByKey);
+        usort($matched, static fn (array $a, array $b): int => $a['offset'] <=> $b['offset']);
+
+        return $matched;
+    }
+
+    /**
+     * @param  array{offset: int, quality: int, is_current: bool, has_image: bool, product: array<string, mixed>}  $candidate
+     * @param  array{offset: int, quality: int, is_current: bool, has_image: bool, product: array<string, mixed>}  $existing
+     */
+    private function isBetterMentionMatch(array $candidate, array $existing): bool
+    {
+        if ($candidate['quality'] !== $existing['quality']) {
+            return $candidate['quality'] > $existing['quality'];
+        }
+        if ($candidate['is_current'] !== $existing['is_current']) {
+            return $candidate['is_current'];
+        }
+        if ($candidate['has_image'] !== $existing['has_image']) {
+            return $candidate['has_image'];
+        }
+
+        return (int) ($candidate['product']['id'] ?? 0) < (int) ($existing['product']['id'] ?? 0);
+    }
+
+    /**
+     * Find the character offset and match quality where a candidate product is
+     * mentioned in the assistant reply — handles exact names as well as
+     * paraphrased long titles identified by exact price plus brand or
+     * significant title token overlap (preferring local window matches).
+     *
+     * @param  array<string, mixed>  $product
+     * @return array{offset: int, quality: int, is_current: bool}|null
+     */
+    private function findProductMentionMatch(array $product, string $rawContent, string $lowerContent, bool $isCurrentTurn): ?array
     {
         $name = mb_strtolower(trim((string) ($product['name'] ?? '')));
-        if ($name !== '') {
+        if ($name !== '' && mb_strlen($name) >= 3) {
             $exactPos = mb_strpos($lowerContent, $name);
             if ($exactPos !== false) {
-                return $exactPos;
+                return [
+                    'offset' => $exactPos,
+                    'quality' => 100,
+                    'is_current' => $isCurrentTurn,
+                ];
             }
         }
 
@@ -424,36 +589,76 @@ class WebConversationService
         $plainPrice = (string) $intPrice;
         $pricePattern = '/(?<![\d,])(?:'.preg_quote($commaPrice, '/').'|'.preg_quote($plainPrice, '/').')(?![\d])/u';
 
-        if (! preg_match($pricePattern, $rawContent, $priceMatch, PREG_OFFSET_CAPTURE)) {
+        if (! preg_match_all($pricePattern, $rawContent, $priceMatches, PREG_OFFSET_CAPTURE)) {
             return null;
         }
 
         $brand = mb_strtolower(trim((string) ($product['brand'] ?? '')));
-        $brandMatched = mb_strlen($brand) >= 2 && str_contains($lowerContent, $brand);
+        $hasBrand = mb_strlen($brand) >= 2;
+        $stopWords = ['with', 'from', 'that', 'this', 'your', 'women', 'black', 'white', 'size', 'inch', 'pack', 'best', 'free', 'sale', 'phone', 'unlocked', 'smartphone', 'mobile', 'android', 'cell'];
+        $tokens = array_values(array_unique(array_filter(
+            preg_split('/[^\p{L}\p{N}]+/u', $name, -1, PREG_SPLIT_NO_EMPTY) ?: [],
+            static fn (string $token): bool => (
+                (mb_strlen($token) >= 4 && ! in_array($token, $stopWords, true))
+                || (mb_strlen($token) >= 3 && (bool) preg_match('/\d/u', $token))
+            ),
+        )));
 
-        if (! $brandMatched) {
-            $stopWords = ['with', 'from', 'that', 'this', 'your', 'women', 'black', 'white', 'size', 'inch', 'pack', 'best', 'free', 'sale'];
-            $tokens = array_values(array_unique(array_filter(
-                preg_split('/[^\p{L}\p{N}]+/u', $name, -1, PREG_SPLIT_NO_EMPTY) ?: [],
-                static fn (string $token): bool => mb_strlen($token) >= 4 && ! in_array($token, $stopWords, true),
-            )));
-            $overlap = 0;
+        $bestMatch = null;
+        foreach ($priceMatches[0] as $priceHit) {
+            $byteOffset = (int) $priceHit[1];
+            $charOffset = mb_strlen(substr($rawContent, 0, $byteOffset));
+            $windowStart = max(0, $charOffset - 220);
+            $window = mb_substr($lowerContent, $windowStart, 440);
+
+            $brandInWindow = $hasBrand && str_contains($window, $brand);
+            $windowOverlap = 0;
             foreach ($tokens as $token) {
-                if (str_contains($lowerContent, $token)) {
-                    $overlap++;
-                    if ($overlap >= 2) {
-                        break;
-                    }
+                if (str_contains($window, $token)) {
+                    $windowOverlap++;
                 }
             }
-            if ($overlap < 2) {
-                return null;
+
+            $quality = null;
+            if ($brandInWindow) {
+                $quality = 80 + min(15, $windowOverlap * 3);
+            } elseif ($windowOverlap >= 2) {
+                $quality = 60 + min(15, $windowOverlap * 3);
+            }
+
+            if ($quality !== null && ($bestMatch === null || $quality > $bestMatch['quality'])) {
+                $bestMatch = [
+                    'offset' => $charOffset,
+                    'quality' => $quality,
+                    'is_current' => $isCurrentTurn,
+                ];
             }
         }
 
-        $byteOffset = (int) $priceMatch[0][1];
+        if ($bestMatch !== null) {
+            return $bestMatch;
+        }
 
-        return mb_strlen(substr($rawContent, 0, $byteOffset));
+        // Fallback to full-text match if no price occurrence had a local match.
+        $brandInFull = $hasBrand && str_contains($lowerContent, $brand);
+        $fullOverlap = 0;
+        foreach ($tokens as $token) {
+            if (str_contains($lowerContent, $token)) {
+                $fullOverlap++;
+            }
+        }
+
+        if (! $brandInFull && $fullOverlap < 2) {
+            return null;
+        }
+
+        $firstByteOffset = (int) $priceMatches[0][0][1];
+
+        return [
+            'offset' => mb_strlen(substr($rawContent, 0, $firstByteOffset)),
+            'quality' => $brandInFull ? (40 + min(10, $fullOverlap * 2)) : (30 + min(10, $fullOverlap * 2)),
+            'is_current' => $isCurrentTurn,
+        ];
     }
 
     private function assertOwner(Conversation $conversation, ?User $user, ?string $guestToken = null): void

@@ -26,7 +26,7 @@ class AdminDashboardController extends BaseController
 
     public function dashboard(Request $request): JsonResponse
     {
-        $cacheKey = 'admin:dashboard:metrics:v3:'.$this->catalogCache->productsVersion().':'.$this->analyticsCache->version();
+        $cacheKey = 'admin:dashboard:metrics:v4:'.$this->catalogCache->productsVersion().':'.$this->analyticsCache->version();
 
         $payload = Cache::remember($cacheKey, 120, function (): array {
             $allTime = $this->profitCalculator->summarize();

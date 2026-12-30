@@ -243,4 +243,76 @@ class ProfitCalculatorAccuracyTest extends TestCase
         $this->assertSame(1, $customers['summary']['repeat_buyers']);
         $this->assertSame(0, $customers['summary']['returning_users']);
     }
+
+    public function test_variant_cost_uses_exact_supplier_price_from_source_snapshot(): void
+    {
+        $buyer = User::factory()->create(['role' => 'user']);
+        $product = Product::factory()->create(['price' => 32550.00]);
+
+        ProductSource::query()->create([
+            'product_id' => $product->id,
+            'supplier' => 'amazon',
+            'external_product_id' => 'B0BYQ45N7W',
+            'supplier_url' => 'https://www.amazon.com/dp/B0BYQ45N7W',
+            'supplier_price' => 12.50,
+            'supplier_currency' => 'USD',
+            'final_price_ngn' => 46500.00,
+            'cost_breakdown' => [
+                'supplier_price' => 12.50,
+                'supplier_currency' => 'USD',
+                'supplier_effective_rate_ngn' => 1486.723494,
+                'supplier_cost_ngn' => 18584.04,
+                'sales_tax_rate' => 0.10,
+                'sales_tax_ngn' => 1858.40,
+                'air_cargo_ngn' => 7433.62,
+                'customs_rate' => 0.0,
+                'customs_ngn' => 0.0,
+                'processing_fee_ngn' => 0.0,
+                'total_cost_ngn' => 27876.07,
+                'final_price_ngn' => 46500.00,
+            ],
+            'source_snapshot' => [
+                'variants' => [
+                    ['sku' => 'B0GHD4QBQ7', 'price' => 22.50],
+                    ['sku' => 'B0BYQ45N7W', 'price' => 12.50],
+                ],
+            ],
+        ]);
+
+        $order = Order::query()->create([
+            'user_id' => $buyer->id,
+            'number' => 'ORD-VAR-1',
+            'currency' => 'NGN',
+            'subtotal' => 54390.00,
+            'discount_total' => 54390.00,
+            'credit_total' => 0,
+            'shipping_total' => 6902.50,
+            'grand_total' => 6902.50,
+            'total_amount' => 6902.50,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'payment_method' => 'bank_transfer',
+            'contact_email' => $buyer->email,
+            'delivery_method' => 'gig',
+            'shipping_address' => ['line1' => 'Lagos'],
+        ]);
+
+        OrderItem::query()->create([
+            'order_id' => $order->id,
+            'product_id' => $product->id,
+            'variant_id' => 98945,
+            'sku' => 'B0GHD4QBQ7',
+            'product_name' => $product->name,
+            'quantity' => 1,
+            'unit_price' => 54390.00,
+            'price_at_purchase' => 54390.00,
+            'line_total' => 54390.00,
+        ]);
+
+        $summary = app(ProfitCalculator::class)->summarize();
+        // 22.50 * 1486.723494 * 1.10 + 7433.62 = 44230.03
+        $this->assertEqualsWithDelta(44230.03, $summary['cogs'], 0.05);
+        $this->assertEqualsWithDelta(-44230.03, $summary['gross_profit'], 0.05);
+        $this->assertSame(-100.0, $summary['gross_margin_pct']);
+    }
 }

@@ -25,7 +25,7 @@ class AnalyticsService
 
     public function getOverview(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('overview_v3', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
+        return $this->cache->remember('overview_v4', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -164,7 +164,7 @@ class AnalyticsService
 
     public function getSalesStats(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('sales_v3', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
+        return $this->cache->remember('sales_v4', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -305,7 +305,7 @@ class AnalyticsService
 
     public function getProductStats(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('products_v3', [$from, $to, $groupBy], function () use ($from, $to) {
+        return $this->cache->remember('products_v4', [$from, $to, $groupBy], function () use ($from, $to) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 

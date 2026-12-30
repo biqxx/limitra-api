@@ -125,6 +125,7 @@ class ProfitCalculator
                     'product_id',
                     'variant_id',
                     'product_name',
+                    'sku',
                     'quantity',
                     'unit_price',
                     'price_at_purchase',
@@ -640,7 +641,15 @@ class ProfitCalculator
         if (is_array($breakdown)) {
             $baseCost = self::extractCostFromBreakdown($breakdown);
             if ($baseCost !== null && $baseCost > 0) {
-                // Adjust variable supplier cost when a variant was sold at a materially different price
+                // 1) If a variant was purchased, look up its exact supplier price in source_snapshot['variants']
+                if ($item->variant_id !== null || filled($item->sku)) {
+                    $variantCost = $this->resolveVariantCostFromSnapshot($item, $source, $breakdown);
+                    if ($variantCost !== null && $variantCost > 0) {
+                        return $variantCost;
+                    }
+                }
+
+                // 2) Fallback: adjust variable supplier cost when a variant sold at a materially different price
                 $unitSellingPrice = (float) ($item->unit_price ?? $item->price_at_purchase ?? 0);
                 if (
                     $item->variant_id !== null
@@ -761,6 +770,64 @@ class ProfitCalculator
         }
 
         return $costs;
+    }
+
+    /**
+     * Resolve exact landed NGN cost for a purchased variant using its supplier price
+     * recorded inside ProductSource::$source_snapshot['variants'].
+     *
+     * @param  array<string, mixed>  $breakdown
+     */
+    private function resolveVariantCostFromSnapshot(OrderItem $item, ProductSource $source, array $breakdown): ?float
+    {
+        $snapshotVariants = data_get($source->source_snapshot, 'variants');
+        if (! is_array($snapshotVariants) || $snapshotVariants === []) {
+            return null;
+        }
+
+        $targetSku = strtoupper(trim((string) ($item->sku ?? '')));
+        $matched = null;
+
+        if ($targetSku !== '') {
+            foreach ($snapshotVariants as $variant) {
+                if (! is_array($variant)) {
+                    continue;
+                }
+                $varSku = strtoupper(trim((string) ($variant['sku'] ?? '')));
+                $varId = strtoupper(trim((string) ($variant['id'] ?? '')));
+                if ($varSku === $targetSku || $varId === $targetSku) {
+                    $matched = $variant;
+                    break;
+                }
+            }
+        }
+
+        if (! $matched || ! isset($matched['price']) || ! is_numeric($matched['price']) || (float) $matched['price'] <= 0) {
+            return null;
+        }
+
+        $varSupplierPrice = (float) $matched['price'];
+        $rate = (float) ($breakdown['supplier_effective_rate_ngn'] ?? 0);
+        if ($rate <= 1.0) {
+            $currency = strtoupper(trim((string) ($breakdown['supplier_currency'] ?? $source->supplier_currency ?? 'USD')));
+            $rate = $currency === 'NGN' ? 1.0 : ($this->resolveFallbackFxRate($currency) ?? 0.0);
+        }
+        if ($rate <= 0.0) {
+            return null;
+        }
+
+        $salesTaxRate = (float) ($breakdown['sales_tax_rate'] ?? 0);
+        $customsRate = (float) ($breakdown['customs_rate'] ?? 0);
+        $airCargoNgn = (float) ($breakdown['air_cargo_ngn'] ?? 0);
+        $processingFeeNgn = (float) ($breakdown['processing_fee_ngn'] ?? 0);
+        $localShippingNgn = ! empty($breakdown['local_shipping_included']) ? (float) ($breakdown['local_shipping_ngn'] ?? 0) : 0.0;
+
+        $supplierCostNgn = $varSupplierPrice * $rate;
+        $salesTaxNgn = $supplierCostNgn * $salesTaxRate;
+        $landedNgn = $supplierCostNgn + $salesTaxNgn + $airCargoNgn;
+        $customsNgn = $landedNgn * $customsRate;
+
+        return round($landedNgn + $customsNgn + $processingFeeNgn + $localShippingNgn, 2);
     }
 
     private function resolveFallbackFxRate(string $currency): ?float

@@ -12,9 +12,11 @@ use App\Models\Payment\Refund;
 use App\Models\Procurement\SupplierOrder;
 use App\Models\Product\Product;
 use App\Models\Product\ProductSource;
+use App\Services\Currency\CurrencyExchangeService;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 /**
  * Single source of truth for Limitra financial analytics:
@@ -26,6 +28,10 @@ class ProfitCalculator
     public const PAID_STATUSES = ['paid', 'partially_refunded'];
 
     public const PROCESSED_REFUND_STATUSES = ['processed', 'completed', 'succeeded'];
+
+    public function __construct(
+        private readonly ?CurrencyExchangeService $exchangeRates = null,
+    ) {}
 
     /**
      * Compute full financial, product, category, channel, and order pipeline stats
@@ -74,6 +80,7 @@ class ProfitCalculator
         $pendingOrders = 0;
         $completedOrders = 0;
         $cancelledOrders = 0;
+        $fullyRefundedOrdersCount = 0;
         $failedPaymentsCount = 0;
         $failedPaymentsValue = 0.0;
         $paidAttemptsCount = 0;
@@ -95,6 +102,9 @@ class ProfitCalculator
             if ($st === 'cancelled') {
                 $cancelledOrders += $cnt;
             }
+            if ($ps === 'refunded' && $st !== 'cancelled') {
+                $fullyRefundedOrdersCount += $cnt;
+            }
             if (in_array($ps, ['failed', 'declined', 'abandoned', 'expired'], true)) {
                 $failedPaymentsCount += $cnt;
                 $failedPaymentsValue += $amt;
@@ -113,6 +123,7 @@ class ProfitCalculator
                     'order_id',
                     'microstore_id',
                     'product_id',
+                    'variant_id',
                     'product_name',
                     'quantity',
                     'unit_price',
@@ -124,8 +135,9 @@ class ProfitCalculator
         $productIds = $items->pluck('product_id')->filter()->unique()->values()->all();
         $itemIds = $items->pluck('id')->all();
 
-        $unitCostByProduct = $this->resolveUnitCostsByProduct($productIds);
-        $supplierCostByItem = $this->resolveSupplierCostsByItem($itemIds);
+        $sourcesByProduct = $this->loadSourcesByProduct($productIds);
+        $breakdownByProduct = $this->buildLatestBreakdowns($sourcesByProduct);
+        $supplierCostByItem = $this->resolveSupplierCostsByItem($itemIds, $breakdownByProduct, $items);
         $productMeta = $this->loadProductMeta($productIds);
 
         // Microstore types (microstore vs celebrity)
@@ -150,36 +162,61 @@ class ProfitCalculator
                 ->all()
             : [];
 
-        $affiliateCommissions = $paidOrderIds !== []
-            ? (float) AffiliateCommission::query()
+        $affiliateCommissionsByOrder = $paidOrderIds !== []
+            ? AffiliateCommission::query()
                 ->join('affiliate_sales', 'affiliate_sales.id', '=', 'affiliate_commissions.affiliate_sale_id')
                 ->whereIn('affiliate_sales.order_id', $paidOrderIds)
                 ->whereNotIn('affiliate_commissions.payment_status', ['rejected', 'reversed'])
-                ->sum('affiliate_commissions.commission_amount')
-            : 0.0;
-
-        $storeCommissionsByChannel = $paidOrderIds !== []
-            ? StoreCommission::query()
-                ->whereIn('order_id', $paidOrderIds)
-                ->where('status', '!=', 'reversed')
-                ->selectRaw('channel, COALESCE(SUM(commission_amount), 0) as amt')
-                ->groupBy('channel')
-                ->pluck('amt', 'channel')
+                ->selectRaw('affiliate_sales.order_id as order_id, COALESCE(SUM(affiliate_commissions.commission_amount), 0) as amt')
+                ->groupBy('affiliate_sales.order_id')
+                ->pluck('amt', 'order_id')
                 ->map(fn ($v) => (float) $v)
                 ->all()
             : [];
+        $affiliateCommissions = array_sum($affiliateCommissionsByOrder);
+
+        $storeCommissionsRows = $paidOrderIds !== []
+            ? StoreCommission::query()
+                ->whereIn('order_id', $paidOrderIds)
+                ->where('status', '!=', 'reversed')
+                ->get(['order_id', 'channel', 'commission_amount'])
+            : collect();
+
+        $storeCommissionsByChannel = [];
+        $storeCommissionsByOrder = [];
+        foreach ($storeCommissionsRows as $sc) {
+            $ch = (string) $sc->channel;
+            $amt = (float) $sc->commission_amount;
+            $storeCommissionsByChannel[$ch] = ($storeCommissionsByChannel[$ch] ?? 0.0) + $amt;
+            $storeCommissionsByOrder[$sc->order_id] = ($storeCommissionsByOrder[$sc->order_id] ?? 0.0) + $amt;
+        }
         $storeCommissions = array_sum($storeCommissionsByChannel);
 
-        // Refunds (by processed_at/created_at in range or linked to paid orders)
-        $refundsQuery = Refund::query()->whereIn('status', self::PROCESSED_REFUND_STATUSES);
+        // Processed refunds:
+        // 1) All processed refunds in period for reporting refunds_amount/refunds_count/return_rate
+        $allRefundsQuery = Refund::query()->whereIn('status', self::PROCESSED_REFUND_STATUSES);
         if ($from !== null && $to !== null) {
-            $refundsQuery->whereBetween(DB::raw('COALESCE(processed_at, created_at)'), [$from, $to]);
+            $allRefundsQuery->whereBetween(DB::raw('COALESCE(processed_at, created_at)'), [$from, $to]);
         }
-        $refundAgg = $refundsQuery
+        $refundAgg = $allRefundsQuery
             ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(amount), 0) as amt')
             ->first();
         $refundsCount = (int) ($refundAgg->cnt ?? 0);
         $refundsAmount = round((float) ($refundAgg->amt ?? 0), 2);
+
+        // 2) Only refunds belonging to PAID (included) orders are deducted from net_profit so fully
+        //    refunded orders already excluded from $paidOrders are never double-deducted.
+        $refundsOnPaidByOrder = $paidOrderIds !== []
+            ? Refund::query()
+                ->whereIn('status', self::PROCESSED_REFUND_STATUSES)
+                ->whereIn('order_id', $paidOrderIds)
+                ->selectRaw('order_id, COALESCE(SUM(amount), 0) as amt')
+                ->groupBy('order_id')
+                ->pluck('amt', 'order_id')
+                ->map(fn ($v) => (float) $v)
+                ->all()
+            : [];
+        $refundsDeductedFromNetProfit = round(array_sum($refundsOnPaidByOrder), 2);
 
         // Order-level aggregates
         $ordersCount = $paidOrders->count();
@@ -227,10 +264,12 @@ class ProfitCalculator
 
         $productAgg = [];
         $categoryAgg = [];
+        $celebrityCommissions = ((float) ($storeCommissionsByChannel['celebrity'] ?? 0))
+            + ((float) ($storeCommissionsByChannel['celebrity_store'] ?? 0));
         $channelAgg = [
             'direct' => ['channel' => 'Direct Storefront', 'key' => 'direct', 'orders_set' => [], 'revenue' => 0.0, 'cogs' => 0.0, 'commissions' => 0.0],
             'microstore' => ['channel' => 'MicroStores', 'key' => 'microstore', 'orders_set' => [], 'revenue' => 0.0, 'cogs' => 0.0, 'commissions' => (float) ($storeCommissionsByChannel['microstore'] ?? 0)],
-            'celebrity' => ['channel' => 'Celebrity Stores', 'key' => 'celebrity', 'orders_set' => [], 'revenue' => 0.0, 'cogs' => 0.0, 'commissions' => (float) ($storeCommissionsByChannel['celebrity'] ?? $storeCommissionsByChannel['celebrity_store'] ?? 0)],
+            'celebrity' => ['channel' => 'Celebrity Stores', 'key' => 'celebrity', 'orders_set' => [], 'revenue' => 0.0, 'cogs' => 0.0, 'commissions' => $celebrityCommissions],
             'affiliate' => ['channel' => 'Affiliates', 'key' => 'affiliate', 'orders_set' => [], 'revenue' => 0.0, 'cogs' => 0.0, 'commissions' => $affiliateCommissions],
         ];
         $seriesBuckets = [];
@@ -245,15 +284,22 @@ class ProfitCalculator
                         'orders_placed' => 0,
                         'orders_revenue' => 0.0,
                         'revenue' => 0.0,
+                        'item_revenue' => 0.0,
                         'cogs' => 0.0,
+                        'gross_profit' => 0.0,
                         'profit' => 0.0,
+                        'net_profit' => 0.0,
                         'units_sold' => 0,
                     ];
                 }
                 $ordRev = (float) ($order->total_amount ?? 0) + (float) ($order->credit_total ?? 0);
+                $ordDeductions = (float) ($refundsOnPaidByOrder[$order->id] ?? 0)
+                    + (float) ($affiliateCommissionsByOrder[$order->id] ?? 0)
+                    + (float) ($storeCommissionsByOrder[$order->id] ?? 0);
                 $seriesBuckets[$bucket]['orders_placed']++;
                 $seriesBuckets[$bucket]['orders_revenue'] = round($seriesBuckets[$bucket]['orders_revenue'] + $ordRev, 2);
                 $seriesBuckets[$bucket]['revenue'] = $seriesBuckets[$bucket]['orders_revenue'];
+                $seriesBuckets[$bucket]['net_profit'] = round($seriesBuckets[$bucket]['net_profit'] - $ordDeductions, 2);
             }
         }
 
@@ -272,12 +318,15 @@ class ProfitCalculator
             $itemCogs = null;
             if (isset($supplierCostByItem[$item->id]) && $supplierCostByItem[$item->id] > 0) {
                 $itemCogs = $supplierCostByItem[$item->id];
-            } elseif (isset($unitCostByProduct[$item->product_id]) && $unitCostByProduct[$item->product_id] > 0) {
-                $itemCogs = $unitCostByProduct[$item->product_id] * $qty;
+            } else {
+                $unitCost = $this->resolveUnitCostForItem($item, $order, $sourcesByProduct);
+                if ($unitCost !== null && $unitCost > 0) {
+                    $itemCogs = round($unitCost * $qty, 2);
+                }
             }
 
             $cogsVal = $itemCogs ?? 0.0;
-            $lineProfit = $netLineRev - $cogsVal;
+            $lineProfit = round($netLineRev - $cogsVal, 2);
 
             $grossSales += $lineRev;
             $netItemRevenue += $netLineRev;
@@ -290,8 +339,11 @@ class ProfitCalculator
             // Series profit accumulation
             if ($groupBy !== null) {
                 $bucket = $this->bucketKey(Carbon::parse($order->created_at), $groupBy);
+                $seriesBuckets[$bucket]['item_revenue'] = round($seriesBuckets[$bucket]['item_revenue'] + $netLineRev, 2);
                 $seriesBuckets[$bucket]['cogs'] = round($seriesBuckets[$bucket]['cogs'] + $cogsVal, 2);
-                $seriesBuckets[$bucket]['profit'] = round($seriesBuckets[$bucket]['profit'] + $lineProfit, 2);
+                $seriesBuckets[$bucket]['gross_profit'] = round($seriesBuckets[$bucket]['gross_profit'] + $lineProfit, 2);
+                $seriesBuckets[$bucket]['profit'] = $seriesBuckets[$bucket]['gross_profit'];
+                $seriesBuckets[$bucket]['net_profit'] = round($seriesBuckets[$bucket]['net_profit'] + $lineProfit, 2);
                 $seriesBuckets[$bucket]['units_sold'] += $qty;
             }
 
@@ -365,28 +417,31 @@ class ProfitCalculator
         $discountsTotal = round($discountsTotal, 2);
         $shippingRevenue = round($shippingRevenue, 2);
         $grossProfit = round($netItemRevenue - $totalCogs, 2);
-        $grossMarginPct = $netItemRevenue > 0 ? round(($grossProfit / $netItemRevenue) * 100, 2) : 0.0;
+        $grossMarginPct = self::marginPct($grossProfit, $netItemRevenue, 2);
         $totalCommissions = round($affiliateCommissions + $storeCommissions, 2);
-        $netProfit = round($grossProfit - $refundsAmount - $totalCommissions, 2);
-        $netMarginPct = $netItemRevenue > 0 ? round(($netProfit / $netItemRevenue) * 100, 2) : 0.0;
-        $costCoveragePct = $netItemRevenue > 0 ? round(($costTrackedRevenue / $netItemRevenue) * 100, 1) : 0.0;
+        $netProfit = round($grossProfit - $refundsDeductedFromNetProfit - $totalCommissions, 2);
+        $netMarginPct = self::marginPct($netProfit, $netItemRevenue, 2);
+        $costCoveragePct = $netItemRevenue > 0
+            ? round(($costTrackedRevenue / $netItemRevenue) * 100, 1)
+            : ($totalCogs > 0 ? 100.0 : 0.0);
 
         $uniqueBuyersCount = count($uniqueBuyers);
         $aov = $ordersCount > 0 ? round($totalRevenue / $ordersCount, 2) : 0.0;
         $avgProfitPerOrder = $ordersCount > 0 ? round($grossProfit / $ordersCount, 2) : 0.0;
+        $avgNetProfitPerOrder = $ordersCount > 0 ? round($netProfit / $ordersCount, 2) : 0.0;
         $customerAvgSpending = $uniqueBuyersCount > 0 ? round($totalRevenue / $uniqueBuyersCount, 2) : 0.0;
         $avgItemsPerOrder = $ordersCount > 0 ? round($unitsSold / $ordersCount, 2) : 0.0;
 
         // Finalize per-product margins
         $productsList = array_values(array_map(function (array $p): array {
-            $p['margin_pct'] = $p['revenue'] > 0 ? round(($p['profit'] / $p['revenue']) * 100, 1) : 0.0;
+            $p['margin_pct'] = self::marginPct((float) $p['profit'], (float) $p['revenue'], 1);
 
             return $p;
         }, $productAgg));
 
         // Finalize categories
         $categoriesList = array_values(array_map(function (array $c) use ($netItemRevenue): array {
-            $c['margin_pct'] = $c['revenue'] > 0 ? round(($c['profit'] / $c['revenue']) * 100, 1) : 0.0;
+            $c['margin_pct'] = self::marginPct((float) $c['profit'], (float) $c['revenue'], 1);
             $c['share_pct'] = $netItemRevenue > 0 ? round(($c['revenue'] / $netItemRevenue) * 100, 1) : 0.0;
 
             return $c;
@@ -415,7 +470,8 @@ class ProfitCalculator
         $nonCancelledOrders = max(0, $allOrdersCount - $cancelledOrders);
         $fulfilmentRate = $nonCancelledOrders > 0 ? round(($completedOrders / $nonCancelledOrders) * 100, 1) : 0.0;
         $cancellationRate = $allOrdersCount > 0 ? round(($cancelledOrders / $allOrdersCount) * 100, 1) : 0.0;
-        $returnRate = $ordersCount > 0 ? round(($refundsCount / $ordersCount) * 100, 1) : 0.0;
+        $refundDenom = $ordersCount + $fullyRefundedOrdersCount;
+        $returnRate = $refundDenom > 0 ? round(($refundsCount / $refundDenom) * 100, 1) : 0.0;
 
         ksort($seriesBuckets);
         $paymentMethodsList = array_values($paymentMethods);
@@ -448,6 +504,7 @@ class ProfitCalculator
             'gross_profit' => $grossProfit,
             'gross_margin_pct' => $grossMarginPct,
             'refunds_amount' => $refundsAmount,
+            'refunds_deducted' => $refundsDeductedFromNetProfit,
             'refunds_count' => $refundsCount,
             'return_rate_pct' => $returnRate,
             'affiliate_commissions' => round($affiliateCommissions, 2),
@@ -457,6 +514,7 @@ class ProfitCalculator
             'net_margin_pct' => $netMarginPct,
             'aov' => $aov,
             'avg_profit_per_order' => $avgProfitPerOrder,
+            'avg_net_profit_per_order' => $avgNetProfitPerOrder,
             'customer_avg_spending' => $customerAvgSpending,
             'avg_items_per_order' => $avgItemsPerOrder,
             'partner_sales' => $partnerSales,
@@ -482,13 +540,12 @@ class ProfitCalculator
     }
 
     /**
-     * Resolve per-unit landed NGN cost from each product's latest ProductSource / approved quote,
-     * matching ProductResource::resolveAdminCostPriceNgn().
+     * Load each product's latest ProductSource with current, approved, and historical price quotes.
      *
      * @param  array<int, int>  $productIds
-     * @return array<int, float>
+     * @return array<int, ProductSource>
      */
-    private function resolveUnitCostsByProduct(array $productIds): array
+    private function loadSourcesByProduct(array $productIds): array
     {
         if ($productIds === []) {
             return [];
@@ -505,46 +562,217 @@ class ProfitCalculator
             return [];
         }
 
-        $sources = ProductSource::query()
-            ->with(['approvedPriceQuote:id,cost_breakdown', 'currentPriceQuote:id,cost_breakdown'])
+        return ProductSource::query()
+            ->with([
+                'approvedPriceQuote:id,product_source_id,cost_breakdown,proposed_price_ngn,approved_price_ngn,created_at,approved_at',
+                'currentPriceQuote:id,product_source_id,cost_breakdown,proposed_price_ngn,approved_price_ngn,created_at,approved_at',
+                'priceQuotes' => fn ($q) => $q
+                    ->orderByDesc('id')
+                    ->select(['id', 'product_source_id', 'status', 'cost_breakdown', 'proposed_price_ngn', 'approved_price_ngn', 'created_at', 'approved_at']),
+            ])
             ->whereIn('id', $latestIds)
-            ->get(['id', 'product_id', 'cost_breakdown', 'approved_price_quote_id', 'current_price_quote_id']);
+            ->get([
+                'id',
+                'product_id',
+                'supplier_price',
+                'supplier_currency',
+                'final_price_ngn',
+                'cost_breakdown',
+                'source_snapshot',
+                'approved_price_quote_id',
+                'current_price_quote_id',
+            ])
+            ->keyBy('product_id')
+            ->all();
+    }
 
-        $costs = [];
-        foreach ($sources as $source) {
+    /**
+     * @param  array<int, ProductSource>  $sourcesByProduct
+     * @return array<int, array<string, mixed>|null>
+     */
+    private function buildLatestBreakdowns(array $sourcesByProduct): array
+    {
+        $map = [];
+        foreach ($sourcesByProduct as $productId => $source) {
             $breakdown = $source->approvedPriceQuote?->cost_breakdown
                 ?? $source->currentPriceQuote?->cost_breakdown
                 ?? $source->cost_breakdown;
+            $map[(int) $productId] = is_array($breakdown) ? $breakdown : null;
+        }
 
-            $cost = self::extractCostFromBreakdown($breakdown);
-            if ($cost !== null && $cost > 0) {
-                $costs[(int) $source->product_id] = $cost;
+        return $map;
+    }
+
+    /**
+     * Resolve per-unit landed NGN cost for a specific order item using historical quote matching,
+     * variant scaling when applicable, and FX fallback when breakdown JSON is missing.
+     *
+     * @param  array<int, ProductSource>  $sourcesByProduct
+     */
+    private function resolveUnitCostForItem(OrderItem $item, Order $order, array $sourcesByProduct): ?float
+    {
+        $source = $sourcesByProduct[(int) $item->product_id] ?? null;
+        if (! $source) {
+            return null;
+        }
+
+        // Prefer a quote created on or before the order date when available
+        $orderTime = $order->created_at ? Carbon::parse($order->created_at) : null;
+        $breakdown = null;
+        $quoteFinalPrice = null;
+
+        if ($orderTime !== null && $source->relationLoaded('priceQuotes') && $source->priceQuotes->isNotEmpty()) {
+            $historicalQuote = $source->priceQuotes
+                ->first(static fn ($q): bool => $q->created_at && Carbon::parse($q->created_at)->lte($orderTime) && is_array($q->cost_breakdown));
+            if ($historicalQuote) {
+                $breakdown = $historicalQuote->cost_breakdown;
+                $quoteFinalPrice = (float) ($historicalQuote->approved_price_ngn ?? $historicalQuote->proposed_price_ngn ?? 0);
+            }
+        }
+
+        if (! is_array($breakdown)) {
+            $breakdown = $source->approvedPriceQuote?->cost_breakdown
+                ?? $source->currentPriceQuote?->cost_breakdown
+                ?? $source->cost_breakdown;
+            $quoteFinalPrice = (float) ($breakdown['final_price_ngn'] ?? $source->final_price_ngn ?? 0);
+        }
+
+        if (is_array($breakdown)) {
+            $baseCost = self::extractCostFromBreakdown($breakdown);
+            if ($baseCost !== null && $baseCost > 0) {
+                // Adjust variable supplier cost when a variant was sold at a materially different price
+                $unitSellingPrice = (float) ($item->unit_price ?? $item->price_at_purchase ?? 0);
+                if (
+                    $item->variant_id !== null
+                    && $quoteFinalPrice !== null
+                    && $quoteFinalPrice > 0
+                    && $unitSellingPrice > 0
+                    && abs($unitSellingPrice - $quoteFinalPrice) / $quoteFinalPrice > 0.01
+                ) {
+                    $ratio = $unitSellingPrice / $quoteFinalPrice;
+                    $variableCost = (float) ($breakdown['supplier_cost_ngn'] ?? 0)
+                        + (float) ($breakdown['sales_tax_ngn'] ?? 0)
+                        + (float) ($breakdown['customs_ngn'] ?? 0);
+                    $fixedOverhead = (float) ($breakdown['air_cargo_ngn'] ?? 0)
+                        + (float) ($breakdown['processing_fee_ngn'] ?? 0)
+                        + (! empty($breakdown['local_shipping_included']) ? (float) ($breakdown['local_shipping_ngn'] ?? 0) : 0.0);
+
+                    if ($variableCost > 0) {
+                        return round(($variableCost * $ratio) + $fixedOverhead, 2);
+                    }
+                }
+
+                return $baseCost;
+            }
+        }
+
+        // Fallback when cost_breakdown is missing: convert supplier_price to NGN via FX service
+        if ((float) ($source->supplier_price ?? 0) > 0 && ! empty($source->supplier_currency)) {
+            $currency = strtoupper(trim((string) $source->supplier_currency));
+            $rate = $currency === 'NGN' ? 1.0 : $this->resolveFallbackFxRate($currency);
+            if ($rate !== null && $rate > 0) {
+                return round(((float) $source->supplier_price) * $rate, 2);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve actual landed procurement cost per order_item_id from purchased supplier orders.
+     * Guards against unconverted foreign currency rows (e.g. USD stored with exchange_rate = 1.0)
+     * and adds quoted tax/air-cargo overhead when procurement shipping/customs were left at 0.
+     *
+     * @param  array<int, int>  $itemIds
+     * @param  array<int, array<string, mixed>|null>  $breakdownByProduct
+     * @param  Collection<int, OrderItem>  $items
+     * @return array<int, float>
+     */
+    private function resolveSupplierCostsByItem(array $itemIds, array $breakdownByProduct, Collection $items): array
+    {
+        if ($itemIds === []) {
+            return [];
+        }
+
+        $itemsById = $items->keyBy('id');
+        $rows = SupplierOrder::query()
+            ->whereIn('order_item_id', $itemIds)
+            ->whereIn('status', SupplierOrder::ACTIVE_PURCHASED_STATUSES)
+            ->get([
+                'order_item_id',
+                'quantity',
+                'procurement_cost_amount',
+                'procurement_cost_currency',
+                'exchange_rate',
+                'local_cost_amount',
+                'shipping_cost_amount',
+                'customs_cost_amount',
+            ])
+            ->groupBy('order_item_id');
+
+        $costs = [];
+        foreach ($rows as $orderItemId => $group) {
+            /** @var OrderItem|null $orderItem */
+            $orderItem = $itemsById->get((int) $orderItemId);
+            $breakdown = $orderItem ? ($breakdownByProduct[(int) $orderItem->product_id] ?? null) : null;
+            $itemQty = $orderItem ? max(1, (int) $orderItem->quantity) : 1;
+            $itemTotal = 0.0;
+            $valid = true;
+
+            foreach ($group as $so) {
+                $currency = strtoupper(trim((string) ($so->procurement_cost_currency ?: 'NGN')));
+                $rate = (float) ($so->exchange_rate ?? 0);
+                $local = (float) ($so->local_cost_amount ?? 0);
+                $procAmount = (float) ($so->procurement_cost_amount ?? 0);
+                $ship = (float) ($so->shipping_cost_amount ?? 0);
+                $customs = (float) ($so->customs_cost_amount ?? 0);
+
+                if ($currency !== 'NGN' && $rate <= 1.0001) {
+                    $breakdownCurrency = is_array($breakdown)
+                        ? strtoupper(trim((string) ($breakdown['supplier_currency'] ?? '')))
+                        : '';
+                    $breakdownRate = is_array($breakdown)
+                        ? (float) ($breakdown['supplier_effective_rate_ngn'] ?? 0)
+                        : 0.0;
+
+                    if ($procAmount > 0 && $breakdownCurrency === $currency && $breakdownRate > 1.0) {
+                        $local = $procAmount * $breakdownRate;
+                    } elseif ($procAmount > 0 && ($fxRate = $this->resolveFallbackFxRate($currency)) !== null && $fxRate > 1.0) {
+                        $local = $procAmount * $fxRate;
+                    } else {
+                        // Do not poison COGS with raw USD/EUR/GBP treated as NGN — fall back to quote cost.
+                        $valid = false;
+                        break;
+                    }
+                }
+
+                $rowCost = $local + $ship + $customs;
+                if ($ship <= 0.0 && $customs <= 0.0 && is_array($breakdown)) {
+                    $soQty = max(1, (int) ($so->quantity ?: $itemQty));
+                    $rowCost += self::extractOverheadFromBreakdown($breakdown) * $soQty;
+                }
+
+                $itemTotal += $rowCost;
+            }
+
+            if ($valid && $itemTotal > 0) {
+                $costs[(int) $orderItemId] = round($itemTotal, 2);
             }
         }
 
         return $costs;
     }
 
-    /**
-     * Resolve actual landed procurement cost per order_item_id from purchased supplier orders.
-     *
-     * @param  array<int, int>  $itemIds
-     * @return array<int, float>
-     */
-    private function resolveSupplierCostsByItem(array $itemIds): array
+    private function resolveFallbackFxRate(string $currency): ?float
     {
-        if ($itemIds === []) {
-            return [];
-        }
+        try {
+            $service = $this->exchangeRates ?? app(CurrencyExchangeService::class);
+            $rate = $service->marketRateToNaira($currency);
 
-        return SupplierOrder::query()
-            ->whereIn('order_item_id', $itemIds)
-            ->whereIn('status', SupplierOrder::ACTIVE_PURCHASED_STATUSES)
-            ->selectRaw('order_item_id, COALESCE(SUM(COALESCE(local_cost_amount, 0) + COALESCE(shipping_cost_amount, 0) + COALESCE(customs_cost_amount, 0)), 0) as total_cost')
-            ->groupBy('order_item_id')
-            ->pluck('total_cost', 'order_item_id')
-            ->map(fn ($v) => round((float) $v, 2))
-            ->all();
+            return $rate > 0 ? $rate : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**
@@ -587,12 +815,21 @@ class ProfitCalculator
             return null;
         }
 
+        $localShipping = ! empty($breakdown['local_shipping_included']) && is_numeric($breakdown['local_shipping_ngn'] ?? null)
+            ? (float) $breakdown['local_shipping_ngn']
+            : 0.0;
+
         if (isset($breakdown['total_cost_ngn']) && is_numeric($breakdown['total_cost_ngn']) && (float) $breakdown['total_cost_ngn'] > 0) {
-            return round((float) $breakdown['total_cost_ngn'], 2);
+            return round((float) $breakdown['total_cost_ngn'] + $localShipping, 2);
         }
 
         if (isset($breakdown['landed_cost_ngn']) && is_numeric($breakdown['landed_cost_ngn']) && (float) $breakdown['landed_cost_ngn'] > 0) {
-            return round((float) $breakdown['landed_cost_ngn'], 2);
+            $sum = (float) $breakdown['landed_cost_ngn']
+                + (float) ($breakdown['customs_ngn'] ?? 0)
+                + (float) ($breakdown['processing_fee_ngn'] ?? 0)
+                + $localShipping;
+
+            return round($sum, 2);
         }
 
         if (
@@ -604,12 +841,46 @@ class ProfitCalculator
                 + (float) ($breakdown['air_cargo_ngn'] ?? 0)
                 + (float) ($breakdown['sales_tax_ngn'] ?? 0)
                 + (float) ($breakdown['customs_ngn'] ?? 0)
-                + (float) ($breakdown['processing_fee_ngn'] ?? 0);
+                + (float) ($breakdown['processing_fee_ngn'] ?? 0)
+                + $localShipping;
 
             return $sum > 0 ? round($sum, 2) : null;
         }
 
         return null;
+    }
+
+    public static function extractOverheadFromBreakdown(mixed $breakdown): float
+    {
+        if (! is_array($breakdown)) {
+            return 0.0;
+        }
+
+        $localShipping = ! empty($breakdown['local_shipping_included']) && is_numeric($breakdown['local_shipping_ngn'] ?? null)
+            ? (float) $breakdown['local_shipping_ngn']
+            : 0.0;
+
+        return round(
+            (float) ($breakdown['sales_tax_ngn'] ?? 0)
+            + (float) ($breakdown['air_cargo_ngn'] ?? 0)
+            + (float) ($breakdown['customs_ngn'] ?? 0)
+            + (float) ($breakdown['processing_fee_ngn'] ?? 0)
+            + $localShipping,
+            2
+        );
+    }
+
+    public static function marginPct(float $profit, float $revenue, int $precision = 2): float
+    {
+        if ($revenue > 0) {
+            return round(($profit / $revenue) * 100, $precision);
+        }
+
+        if ($profit < 0) {
+            return -100.0;
+        }
+
+        return 0.0;
     }
 
     private function itemLineRevenue(OrderItem $item): float

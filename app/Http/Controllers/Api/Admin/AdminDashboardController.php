@@ -8,6 +8,7 @@ use App\Models\Affiliate\AffiliateWithdrawal;
 use App\Models\Order\ReturnRequest;
 use App\Models\Product\Product;
 use App\Models\User;
+use App\Services\Analytics\AnalyticsCache;
 use App\Services\Analytics\ProfitCalculator;
 use App\Services\Catalog\CatalogCache;
 use Illuminate\Http\JsonResponse;
@@ -20,11 +21,12 @@ class AdminDashboardController extends BaseController
     public function __construct(
         private readonly ProfitCalculator $profitCalculator,
         private readonly CatalogCache $catalogCache,
+        private readonly AnalyticsCache $analyticsCache,
     ) {}
 
     public function dashboard(Request $request): JsonResponse
     {
-        $cacheKey = 'admin:dashboard:metrics:v2:'.$this->catalogCache->productsVersion();
+        $cacheKey = 'admin:dashboard:metrics:v3:'.$this->catalogCache->productsVersion().':'.$this->analyticsCache->version();
 
         $payload = Cache::remember($cacheKey, 120, function (): array {
             $allTime = $this->profitCalculator->summarize();
@@ -172,10 +174,10 @@ class AdminDashboardController extends BaseController
 
     private function pctChange(int|float $current, int|float $previous): float
     {
-        if ($previous <= 0) {
-            return $current > 0 ? 100.0 : 0.0;
+        if ($previous == 0) {
+            return $current > 0 ? 100.0 : ($current < 0 ? -100.0 : 0.0);
         }
 
-        return round((($current - $previous) / $previous) * 100, 1);
+        return round((($current - $previous) / abs($previous)) * 100, 1);
     }
 }

@@ -10,6 +10,8 @@ use App\Models\Product\ProductSource;
 use App\Models\Product\ProductVariant;
 use App\Models\User;
 use App\Services\Admin\AuditEventService;
+use App\Services\Analytics\AnalyticsCache;
+use App\Services\Currency\CurrencyExchangeService;
 use App\Services\Order\OrderLifecycleService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -38,6 +40,8 @@ class ProcurementQueueService
     public function __construct(
         private readonly AuditEventService $auditEvents,
         private readonly OrderLifecycleService $orderLifecycle,
+        private readonly CurrencyExchangeService $exchangeRates,
+        private readonly AnalyticsCache $analyticsCache,
     ) {}
 
     /**
@@ -199,7 +203,7 @@ class ProcurementQueueService
                 ->whereIn('id', $orderItemIds)
                 ->with([
                     'order',
-                    'product' => fn ($pq) => $pq->withTrashed()->with('sources'),
+                    'product' => fn ($pq) => $pq->withTrashed()->with(['sources.approvedPriceQuote', 'sources.currentPriceQuote']),
                     'variant',
                     'supplierOrders',
                 ])
@@ -245,6 +249,36 @@ class ProcurementQueueService
                     : ($resolved['supplier_unit_price'] ?? 0.0);
                 $totalCost = round($unitCost * max(1, (int) $item->quantity), 2);
                 $currency = strtoupper((string) ($resolved['supplier_currency'] ?? 'USD'));
+                $qty = max(1, (int) $item->quantity);
+                $latestSource = $item->product?->sources?->sortByDesc('id')->first();
+                $breakdown = $latestSource?->approvedPriceQuote?->cost_breakdown
+                    ?? $latestSource?->currentPriceQuote?->cost_breakdown
+                    ?? $latestSource?->cost_breakdown;
+
+                if ($currency === 'NGN') {
+                    $fxRate = 1.0;
+                } elseif (
+                    is_array($breakdown)
+                    && strtoupper((string) ($breakdown['supplier_currency'] ?? '')) === $currency
+                    && (float) ($breakdown['supplier_effective_rate_ngn'] ?? 0) > 1.0
+                ) {
+                    $fxRate = (float) $breakdown['supplier_effective_rate_ngn'];
+                } else {
+                    try {
+                        $fxRate = $this->exchangeRates->marketRateToNaira($currency);
+                    } catch (\Throwable) {
+                        $fxRate = 1.0;
+                    }
+                }
+
+                $localCostNgn = round($totalCost * $fxRate, 2);
+                $unitShippingAndTaxNgn = is_array($breakdown)
+                    ? (float) ($breakdown['sales_tax_ngn'] ?? 0)
+                        + (float) ($breakdown['air_cargo_ngn'] ?? 0)
+                        + (float) ($breakdown['processing_fee_ngn'] ?? 0)
+                        + (! empty($breakdown['local_shipping_included']) ? (float) ($breakdown['local_shipping_ngn'] ?? 0) : 0.0)
+                    : 0.0;
+                $unitCustomsNgn = is_array($breakdown) ? (float) ($breakdown['customs_ngn'] ?? 0) : 0.0;
 
                 // Promote an existing pending/quoted SupplierOrder if present, otherwise create a fresh one
                 $pendingOrder = $item->supplierOrders->first(
@@ -254,7 +288,7 @@ class ProcurementQueueService
                 $payload = [
                     'order_id' => $order->id,
                     'order_item_id' => $item->id,
-                    'quantity' => max(1, (int) $item->quantity),
+                    'quantity' => $qty,
                     'supplier' => $supplierName,
                     'external_product_id' => $resolved['external_product_id'],
                     'external_variant_id' => $resolved['external_variant_id'],
@@ -264,8 +298,10 @@ class ProcurementQueueService
                     'status' => 'purchased',
                     'procurement_cost_amount' => $totalCost,
                     'procurement_cost_currency' => strlen($currency) === 3 ? $currency : 'USD',
-                    'exchange_rate' => 1.0000,
-                    'local_cost_amount' => $totalCost,
+                    'exchange_rate' => round($fxRate, 4),
+                    'local_cost_amount' => $localCostNgn,
+                    'shipping_cost_amount' => round($unitShippingAndTaxNgn * $qty, 2),
+                    'customs_cost_amount' => round($unitCustomsNgn * $qty, 2),
                     'purchased_at' => $now,
                     'purchased_by' => $actor->id,
                     'notes' => $notes,
@@ -381,6 +417,8 @@ class ProcurementQueueService
             ];
         });
 
+        $this->analyticsCache->invalidate();
+
         return $result;
     }
 
@@ -403,7 +441,7 @@ class ProcurementQueueService
             ]);
         }
 
-        return DB::transaction(function () use ($orderItemIds, $reason, $actor): array {
+        $result = DB::transaction(function () use ($orderItemIds, $reason, $actor): array {
             $activeOrders = SupplierOrder::query()
                 ->whereIn('order_item_id', $orderItemIds)
                 ->whereIn('status', SupplierOrder::ACTIVE_PURCHASED_STATUSES)
@@ -449,6 +487,10 @@ class ProcurementQueueService
                 'reverted_order_item_ids' => array_values(array_unique($revertedItemIds)),
             ];
         });
+
+        $this->analyticsCache->invalidate();
+
+        return $result;
     }
 
     /**

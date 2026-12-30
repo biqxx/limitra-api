@@ -6,6 +6,8 @@ use App\Http\Controllers\Api\BaseController;
 use App\Models\Procurement\SupplierOrder;
 use App\Models\Procurement\SupplierOrderEvent;
 use App\Services\Admin\AuditEventService;
+use App\Services\Analytics\AnalyticsCache;
+use App\Services\Currency\CurrencyExchangeService;
 use App\Services\Procurement\ProcurementQueueService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -69,7 +71,7 @@ class SupplierProcurementController extends BaseController
         ]));
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, CurrencyExchangeService $exchangeRates, AnalyticsCache $analyticsCache): JsonResponse
     {
         $validated = $request->validate([
             'order_id' => ['nullable', 'integer', 'exists:orders,id'],
@@ -90,9 +92,25 @@ class SupplierProcurementController extends BaseController
             'metadata' => ['nullable', 'array'],
         ]);
 
+        $currency = strtoupper((string) ($validated['procurement_cost_currency'] ?? 'USD'));
         $cost = (float) ($validated['procurement_cost_amount'] ?? 0.00);
-        $rate = (float) ($validated['exchange_rate'] ?? 1.0000);
-        $localCost = isset($validated['local_cost_amount']) ? (float) $validated['local_cost_amount'] : ($cost * $rate);
+        $rate = (float) ($validated['exchange_rate'] ?? 0.0);
+
+        if ($currency === 'NGN') {
+            $rate = 1.0000;
+        } elseif ($rate <= 1.0001 && ! isset($validated['local_cost_amount']) && $cost > 0) {
+            try {
+                $rate = $exchangeRates->marketRateToNaira($currency);
+            } catch (\Throwable) {
+                $rate = 1.0000;
+            }
+        } elseif ($rate <= 0) {
+            $rate = 1.0000;
+        }
+
+        $localCost = isset($validated['local_cost_amount'])
+            ? round((float) $validated['local_cost_amount'], 2)
+            : round($cost * $rate, 2);
 
         $admin = $request->user('api');
 
@@ -105,8 +123,8 @@ class SupplierProcurementController extends BaseController
             'carrier' => $validated['carrier'] ?? null,
             'tracking_number' => $validated['tracking_number'] ?? null,
             'procurement_cost_amount' => $cost,
-            'procurement_cost_currency' => strtoupper((string) ($validated['procurement_cost_currency'] ?? 'CNY')),
-            'exchange_rate' => $rate,
+            'procurement_cost_currency' => $currency,
+            'exchange_rate' => round($rate, 4),
             'local_cost_amount' => $localCost,
             'shipping_cost_amount' => (float) ($validated['shipping_cost_amount'] ?? 0.00),
             'customs_cost_amount' => (float) ($validated['customs_cost_amount'] ?? 0.00),
@@ -127,10 +145,12 @@ class SupplierProcurementController extends BaseController
             'created_at' => now(),
         ]);
 
+        $analyticsCache->invalidate();
+
         return $this->success($order->load('events'), 'Supplier order created successfully.', 201);
     }
 
-    public function updateStatus(Request $request, SupplierOrder $order): JsonResponse
+    public function updateStatus(Request $request, SupplierOrder $order, AnalyticsCache $analyticsCache): JsonResponse
     {
         $validated = $request->validate([
             'status' => ['required', 'string', 'in:pending,quoted,purchased,received_at_warehouse,in_inspection,consolidated,dispatched,delivered,cancelled,refunded'],
@@ -183,6 +203,8 @@ class SupplierProcurementController extends BaseController
                 'description' => $validated['description'],
             ],
         );
+
+        $analyticsCache->invalidate();
 
         return $this->success($order->fresh()->load('events'), 'Supplier order status updated.');
     }

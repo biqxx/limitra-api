@@ -34,6 +34,10 @@ class TrackAnalytics
         'api/v1/my-celebrity-store',
         'api/v1/notifications/unread-count',
         'api/v1/analytics/*',
+        'api/v1/admin/*',
+        'api/v1/webhooks/*',
+        'api/v1/auth/*',
+        'api/v1/health',
     ];
 
     public function handle(Request $request, Closure $next): Response
@@ -46,7 +50,7 @@ class TrackAnalytics
         $response = $next($request);
         $response->headers->set('X-Session-ID', $sessionId);
 
-        if (! $request->is(self::SKIP_PATTERNS)) {
+        if ($request->isMethod('GET') && ! $request->is(self::SKIP_PATTERNS)) {
             dispatch(RecordAnalyticsEvent::pageView($request, $sessionId, $userId));
         }
 

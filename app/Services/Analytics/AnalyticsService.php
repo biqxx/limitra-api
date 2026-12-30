@@ -25,7 +25,7 @@ class AnalyticsService
 
     public function getOverview(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('overview_v2', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
+        return $this->cache->remember('overview_v3', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -58,6 +58,7 @@ class AnalyticsService
             $daysInMonth = max(1, now()->daysInMonth);
             $projectedMonthRevenue = round(($mtdFin['total_revenue'] / $daysElapsed) * $daysInMonth, 2);
             $projectedMonthProfit = round(($mtdFin['gross_profit'] / $daysElapsed) * $daysInMonth, 2);
+            $projectedMonthNetProfit = round(($mtdFin['net_profit'] / $daysElapsed) * $daysInMonth, 2);
 
             $visits = $currentTraffic['visits'];
             $orders = $currentFin['orders_count'];
@@ -79,6 +80,8 @@ class AnalyticsService
                     'cost_coverage_pct' => $currentFin['cost_coverage_pct'],
                     'aov' => $currentFin['aov'],
                     'avg_profit_per_order' => $currentFin['avg_profit_per_order'],
+                    'avg_net_profit_per_order' => $currentFin['avg_net_profit_per_order'],
+                    'refunds_deducted' => $currentFin['refunds_deducted'],
                     'customer_avg_spending' => $currentFin['customer_avg_spending'],
                     'avg_items_per_order' => $currentFin['avg_items_per_order'],
                     'conversion_rate' => $this->rate($orders, $visits),
@@ -100,6 +103,7 @@ class AnalyticsService
                     'avg_profit_per_order' => $mtdFin['avg_profit_per_order'],
                     'projected_revenue' => $projectedMonthRevenue,
                     'projected_profit' => $projectedMonthProfit,
+                    'projected_net_profit' => $projectedMonthNetProfit,
                     'daily_avg_revenue' => round($mtdFin['total_revenue'] / $daysElapsed, 2),
                     'daily_avg_orders' => round($mtdFin['orders_count'] / $daysElapsed, 2),
                     'trends' => [
@@ -123,7 +127,7 @@ class AnalyticsService
 
     public function getTrafficStats(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('traffic_v2', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
+        return $this->cache->remember('traffic_v3', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -160,7 +164,7 @@ class AnalyticsService
 
     public function getSalesStats(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('sales_v2', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
+        return $this->cache->remember('sales_v3', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -174,7 +178,7 @@ class AnalyticsService
 
             $visits = $currentTraffic['visits'];
             $revenuePerVis = $visits > 0 ? round($current['total_revenue'] / $visits, 2) : 0.0;
-            $days = max(1, $fromDate->diffInDays($toDate) + 1);
+            $days = max(1, (int) $fromDate->copy()->startOfDay()->diffInDays($toDate->copy()->startOfDay()) + 1);
 
             return [
                 'summary' => [
@@ -192,6 +196,7 @@ class AnalyticsService
                     'net_margin_pct' => $current['net_margin_pct'],
                     'aov' => $current['aov'],
                     'avg_profit_per_order' => $current['avg_profit_per_order'],
+                    'avg_net_profit_per_order' => $current['avg_net_profit_per_order'],
                     'avg_items_per_order' => $current['avg_items_per_order'],
                     'customer_avg_spending' => $current['customer_avg_spending'],
                     'revenue_per_visit' => $revenuePerVis,
@@ -203,6 +208,7 @@ class AnalyticsService
                     'shipping_revenue' => $current['shipping_revenue'],
                     'refunded_orders' => $current['refunds_count'],
                     'refunds_amount' => $current['refunds_amount'],
+                    'refunds_deducted' => $current['refunds_deducted'],
                     'return_rate_pct' => $current['return_rate_pct'],
                     'affiliate_commissions' => $current['affiliate_commissions'],
                     'store_commissions' => $current['store_commissions'],
@@ -225,7 +231,7 @@ class AnalyticsService
 
     public function getConversionStats(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('conversion_v2', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
+        return $this->cache->remember('conversion_v3', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -241,7 +247,7 @@ class AnalyticsService
             $addToCarts = $agg['add_to_carts'];
             $checkoutsStarted = $agg['checkouts_started'];
             $checkoutsComplete = max($agg['checkouts_completed'], $paidOrdersCount);
-            $orders = max($agg['orders_placed'], $paidOrdersCount);
+            $orders = $paidOrdersCount;
 
             $uniqueFavoriters = DB::table('favorites')
                 ->whereBetween('created_at', [$fromDate, $toDate])
@@ -275,6 +281,7 @@ class AnalyticsService
             $cartAbandonment = $addToCarts > 0
                 ? $this->rate(max(0, $addToCarts - $orders), $addToCarts)
                 : $this->rate(max(0, $checkoutsStarted - $checkoutsComplete), $checkoutsStarted);
+            $cartAbandonment = min(100.0, max(0.0, $cartAbandonment));
 
             return [
                 'funnel' => [
@@ -298,7 +305,7 @@ class AnalyticsService
 
     public function getProductStats(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('products_v2', [$from, $to, $groupBy], function () use ($from, $to) {
+        return $this->cache->remember('products_v3', [$from, $to, $groupBy], function () use ($from, $to) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -402,7 +409,7 @@ class AnalyticsService
 
     public function getCustomerStats(string $from, string $to, string $groupBy): array
     {
-        return $this->cache->remember('customers_v2', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
+        return $this->cache->remember('customers_v3', [$from, $to, $groupBy], function () use ($from, $to, $groupBy) {
             $fromDate = Carbon::parse($from)->startOfDay();
             $toDate = Carbon::parse($to)->endOfDay();
 
@@ -430,28 +437,37 @@ class AnalyticsService
             $rangeOrdersCount = (clone $rangePaidBase)->count();
             $rangeRevenue = (float) (clone $rangePaidBase)->sum(DB::raw('COALESCE(total_amount, 0) + COALESCE(credit_total, 0)'));
 
-            // Returning buyers = buyers in this range who signed up before $fromDate OR already had a prior paid order
+            // Returning buyers = buyers in this range who already had a prior paid non-cancelled order before $fromDate
+            $returningSub = static function ($query) use ($fromDate): void {
+                $query->select(DB::raw(1))
+                    ->from('orders as prev_orders')
+                    ->whereColumn('prev_orders.user_id', 'orders.user_id')
+                    ->whereNull('prev_orders.deleted_at')
+                    ->whereIn('prev_orders.payment_status', ProfitCalculator::PAID_STATUSES)
+                    ->where('prev_orders.status', '!=', 'cancelled')
+                    ->where('prev_orders.created_at', '<', $fromDate);
+            };
             $returningBuyers = (clone $rangePaidBase)
-                ->whereHas('user', fn ($q) => $q->where('created_at', '<', $fromDate))
+                ->whereExists($returningSub)
                 ->distinct('user_id')
                 ->count('user_id');
             $newBuyers = max(0, $totalBuyers - $returningBuyers);
 
             $returningRevenue = (float) (clone $rangePaidBase)
-                ->whereHas('user', fn ($q) => $q->where('created_at', '<', $fromDate))
+                ->whereExists($returningSub)
                 ->sum(DB::raw('COALESCE(total_amount, 0) + COALESCE(credit_total, 0)'));
             $newBuyerRevenue = max(0.0, round($rangeRevenue - $returningRevenue, 2));
 
-            $repeatBuyers = DB::table('orders')
+            $repeatBuyersSub = DB::table('orders')
                 ->whereNull('deleted_at')
                 ->whereIn('payment_status', ProfitCalculator::PAID_STATUSES)
                 ->where('status', '!=', 'cancelled')
                 ->whereNotNull('user_id')
                 ->whereBetween('created_at', [$fromDate, $toDate])
-                ->selectRaw('user_id, COUNT(*) as order_count')
+                ->selectRaw('user_id')
                 ->groupBy('user_id')
-                ->havingRaw('COUNT(*) > 1')
-                ->count();
+                ->havingRaw('COUNT(*) > 1');
+            $repeatBuyers = DB::query()->fromSub($repeatBuyersSub, 'repeat_buyers')->count();
 
             $customerAvgSpending = $totalBuyers > 0 ? round($rangeRevenue / $totalBuyers, 2) : 0.0;
             $ordersPerBuyer = $totalBuyers > 0 ? round($rangeOrdersCount / $totalBuyers, 2) : 0.0;
@@ -575,9 +591,11 @@ class AnalyticsService
 
     private function trend(int|float $current, int|float $previous): array
     {
-        $change = $previous > 0
-            ? round((($current - $previous) / $previous) * 100, 2)
-            : ($current > 0 ? 100.0 : 0.0);
+        if ($previous == 0) {
+            $change = $current > 0 ? 100.0 : ($current < 0 ? -100.0 : 0.0);
+        } else {
+            $change = round((($current - $previous) / abs($previous)) * 100, 2);
+        }
 
         return [
             'current' => $current,

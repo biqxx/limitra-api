@@ -152,26 +152,6 @@ class ProductResource extends JsonResource
             $breakdown = $this->latestSource->cost_breakdown;
         }
 
-        if (! is_array($breakdown)) {
-            return null;
-        }
-
-        if (
-            array_key_exists('supplier_cost_ngn', $breakdown)
-            || array_key_exists('air_cargo_ngn', $breakdown)
-            || array_key_exists('sales_tax_ngn', $breakdown)
-        ) {
-            $sum = (float) ($breakdown['supplier_cost_ngn'] ?? 0)
-                + (float) ($breakdown['air_cargo_ngn'] ?? 0)
-                + (float) ($breakdown['sales_tax_ngn'] ?? 0);
-
-            return $sum > 0 ? round($sum, 2) : null;
-        }
-
-        if (isset($breakdown['landed_cost_ngn']) && is_numeric($breakdown['landed_cost_ngn']) && (float) $breakdown['landed_cost_ngn'] > 0) {
-            return round((float) $breakdown['landed_cost_ngn'], 2);
-        }
-
-        return null;
+        return \App\Services\Analytics\ProfitCalculator::extractCostFromBreakdown($breakdown);
     }
 }

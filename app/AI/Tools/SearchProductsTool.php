@@ -12,6 +12,7 @@ use App\Models\Order\OrderItem;
 use App\Models\Product\Product;
 use App\Services\Catalog\ProductSearchService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 
 class SearchProductsTool implements Tool
 {
@@ -183,26 +184,9 @@ class SearchProductsTool implements Tool
             });
         }
 
-        $totalMatches = (clone $query)->count();
-
+        $baseQueryForExcludeCount = $excludeIds !== [] ? (clone $query) : null;
         if ($excludeIds !== []) {
             $query->whereNotIn('products.id', $excludeIds);
-            $remainingMatches = (clone $query)->count();
-        } else {
-            $remainingMatches = $totalMatches;
-        }
-
-        if ($remainingMatches === 0) {
-            return [
-                'total_matches' => $totalMatches,
-                'remaining_matches' => 0,
-                'returned_count' => 0,
-                'offset' => $offset,
-                'limit' => $limit,
-                'has_more' => false,
-                'next_offset' => null,
-                'products' => [],
-            ];
         }
 
         $columns = [
@@ -210,6 +194,7 @@ class SearchProductsTool implements Tool
             'discount_starts_at', 'discount_ends_at', 'is_featured', 'is_bestseller',
             'stock', 'average_rating', 'review_count', 'category_id', 'subcategory_id', 'images',
         ];
+        $selectColumns = array_merge($columns, [DB::raw('COUNT(*) OVER() as __remaining_matches')]);
 
         $isExplicitSort = in_array($sort, ['price_asc', 'price_desc', 'rating', 'newest'], true);
 
@@ -221,7 +206,7 @@ class SearchProductsTool implements Tool
                 'newest' => $query->latest('id'),
             };
             $fetchSize = min(250, $offset + $limit + 40);
-            $candidates = $query->limit($fetchSize)->get($columns);
+            $candidates = $query->limit($fetchSize)->get($selectColumns);
         } else {
             if ($rawQuery !== '') {
                 $this->search->applyProductRelevanceOrder($query, $rawQuery, includeAdminFields: false);
@@ -233,13 +218,24 @@ class SearchProductsTool implements Tool
                 ->latest('id');
 
             $fetchSize = max(100, min(250, $offset + ($limit * 2)));
-            $candidates = $query->limit($fetchSize)->get($columns);
+            $candidates = $query->limit($fetchSize)->get($selectColumns);
+        }
+
+        $remainingMatches = $candidates->isNotEmpty()
+            ? (int) ($candidates->first()->getAttribute('__remaining_matches') ?? $candidates->count())
+            : 0;
+
+        if ($excludeIds !== [] && $baseQueryForExcludeCount !== null) {
+            $excludedMatchedCount = $baseQueryForExcludeCount->whereIn('products.id', $excludeIds)->count();
+            $totalMatches = $remainingMatches + $excludedMatchedCount;
+        } else {
+            $totalMatches = $remainingMatches;
         }
 
         if ($candidates->isEmpty()) {
             return [
                 'total_matches' => $totalMatches,
-                'remaining_matches' => $remainingMatches,
+                'remaining_matches' => 0,
                 'returned_count' => 0,
                 'offset' => $offset,
                 'limit' => $limit,
@@ -367,9 +363,9 @@ class SearchProductsTool implements Tool
         $nextOffset = $hasMore ? ($offset + $returnedCount) : null;
 
         // Compact per-item payloads dynamically when Elo fetches large candidate pools.
-        $descLimit = $limit > 60 ? 90 : ($limit > 30 ? 130 : 200);
-        $specLimit = $limit > 60 ? 3 : ($limit > 30 ? 4 : 6);
-        $variantLimit = $limit > 60 ? 4 : ($limit > 30 ? 5 : 8);
+        $descLimit = $limit > 60 ? 75 : ($limit > 30 ? 120 : 200);
+        $specLimit = $limit > 60 ? 2 : ($limit > 30 ? 3 : 6);
+        $variantLimit = $limit > 60 ? 2 : ($limit > 30 ? 4 : 8);
 
         return [
             'total_matches' => $totalMatches,

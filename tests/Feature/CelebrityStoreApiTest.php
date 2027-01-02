@@ -42,11 +42,11 @@ class CelebrityStoreApiTest extends TestCase
         ];
 
         $this->actingAs($user, 'api')->postJson('/api/v1/my-microstore', ['name' => 'Incomplete'])
-            ->assertUnprocessable()->assertJsonValidationErrors(['social_handles', 'estimated_followers']);
+            ->assertUnprocessable()->assertJsonValidationErrors(['social_handles', 'estimated_followers', 'phone']);
 
         // Register a regular microstore
         $microstoreRes = $this->actingAs($user, 'api')
-            ->postJson('/api/v1/my-microstore', ['name' => 'Creator Pick', ...$audience])
+            ->postJson('/api/v1/my-microstore', ['name' => 'Creator Pick', 'phone' => '+2348012345678', ...$audience])
             ->assertCreated()
             ->assertJsonPath('data.type', 'microstore')
             ->assertJsonPath('data.moderation_status', 'pending')

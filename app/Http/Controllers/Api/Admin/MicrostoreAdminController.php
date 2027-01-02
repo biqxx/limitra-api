@@ -21,7 +21,9 @@ class MicrostoreAdminController extends BaseController
 
     public function index(Request $request): JsonResponse
     {
-        $query = Microstore::query()->with('user:id,username,email')->latest('id');
+        $query = Microstore::query()
+            ->with(['user:id,username,email', 'user.profile:id,user_id,first_name,last_name,phone'])
+            ->latest('id');
 
         $storeType = $request->route('storeType') ?? $request->input('type');
         $baseQuery = Microstore::query();
@@ -54,7 +56,10 @@ class MicrostoreAdminController extends BaseController
                     ->orWhereRaw('LOWER(slug) LIKE ?', ["%{$search}%"])
                     ->orWhereHas('user', function ($uq) use ($search): void {
                         $uq->whereRaw('LOWER(username) LIKE ?', ["%{$search}%"])
-                            ->orWhereRaw('LOWER(email) LIKE ?', ["%{$search}%"]);
+                            ->orWhereRaw('LOWER(email) LIKE ?', ["%{$search}%"])
+                            ->orWhereHas('profile', function ($pq) use ($search): void {
+                                $pq->whereRaw('LOWER(phone) LIKE ?', ["%{$search}%"]);
+                            });
                     });
             });
         }
@@ -70,7 +75,10 @@ class MicrostoreAdminController extends BaseController
         $paginator = $query->paginate($perPage);
 
         return $this->success([
-            'items' => $paginator->getCollection()->each(fn (Microstore $store) => $store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS)),
+            'items' => $paginator->getCollection()->each(function (Microstore $store): void {
+                $store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS);
+                $store->setAttribute('owner_phone', $store->user?->profile?->phone);
+            }),
             'summary' => [
                 'total' => (int) ($summaryRow->total ?? 0),
                 'active' => (int) ($summaryRow->active ?? 0),
@@ -167,8 +175,11 @@ class MicrostoreAdminController extends BaseController
             return $store;
         });
 
+        $microstore->load(['user:id,username,email', 'user.profile:id,user_id,first_name,last_name,phone', 'curatedProducts.product']);
+        $microstore->setAttribute('owner_phone', $microstore->user?->profile?->phone);
+
         return $this->success(
-            $microstore->load(['user:id,username,email', 'curatedProducts.product']),
+            $microstore,
             'Celebrity microstore created successfully.',
             201,
         );
@@ -178,11 +189,15 @@ class MicrostoreAdminController extends BaseController
     {
         $this->assertRouteStoreType($request, $microstore);
 
-        return $this->success($microstore->load([
+        $microstore->load([
             'user:id,username,email',
+            'user.profile:id,user_id,first_name,last_name,phone',
             'moderatedBy:id,username,email',
             'curatedProducts.product',
-        ])->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS));
+        ])->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS);
+        $microstore->setAttribute('owner_phone', $microstore->user?->profile?->phone);
+
+        return $this->success($microstore);
     }
 
     public function update(Request $request, Microstore $microstore): JsonResponse
@@ -206,9 +221,11 @@ class MicrostoreAdminController extends BaseController
         }
 
         $microstore->update($validated);
+        $fresh = $microstore->fresh()->load(['user:id,username,email', 'user.profile:id,user_id,first_name,last_name,phone', 'curatedProducts.product']);
+        $fresh->setAttribute('owner_phone', $fresh->user?->profile?->phone);
 
         return $this->success(
-            $microstore->fresh()->load(['user:id,username,email', 'curatedProducts.product']),
+            $fresh,
             'Microstore updated successfully.',
         );
     }

@@ -42,6 +42,7 @@ use OpenApi\Attributes as OA;
             type: 'object',
         )),
         new OA\Property(property: 'estimated_followers', type: 'integer', maximum: 2147483647, minimum: 0),
+        new OA\Property(property: 'phone', type: 'string', maxLength: 20, example: '+2348012345678'),
     ],
     type: 'object',
 )]
@@ -49,7 +50,7 @@ class MicrostoreOwnerController extends BaseController
 {
     public function show(Request $request): JsonResponse
     {
-        $user = $request->user('api');
+        $user = $request->user('api')->loadMissing('profile');
         $storeType = $this->resolveStoreType($request);
         $microstore = Microstore::query()
             ->with(['curatedProducts.product'])
@@ -61,17 +62,28 @@ class MicrostoreOwnerController extends BaseController
             return $this->error('Microstore not found for this account.', 404);
         }
 
-        return $this->success($microstore->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS));
+        return $this->success($this->withOwnerPhone($microstore->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), $user));
     }
 
     public function store(Request $request): JsonResponse
     {
-        $user = $request->user('api');
+        $user = $request->user('api')->loadMissing('profile');
         $storeType = $this->resolveStoreType($request);
+
+        if ($request->has('phone')) {
+            $request->merge(['phone' => $this->normalizePhone($request->input('phone'))]);
+        }
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:150'],
             ...$this->audienceRules(),
+            'phone' => [
+                Rule::requiredIf(fn (): bool => blank($user->profile?->phone)),
+                'nullable',
+                'string',
+                'max:20',
+                'regex:/^\+?[0-9]{7,15}$/',
+            ],
             'slug' => ['nullable', 'string', 'max:100', 'unique:microstores,slug'],
             'tagline' => ['nullable', 'string', 'max:255'],
             'bio' => ['nullable', 'string'],
@@ -79,6 +91,9 @@ class MicrostoreOwnerController extends BaseController
             'banner_url' => ['nullable', 'url', 'max:500'],
             'theme_color' => ['nullable', 'string', 'max:20'],
             'settings' => ['nullable', 'array'],
+        ], [
+            'phone.required' => 'Please enter your phone number.',
+            'phone.regex' => 'Enter a valid phone number (7 to 15 digits, optional leading +).',
         ]);
 
         $slug = ! empty($validated['slug'])
@@ -89,6 +104,10 @@ class MicrostoreOwnerController extends BaseController
             User::whereKey($user->id)->lockForUpdate()->firstOrFail();
             if (Microstore::where('user_id', $user->id)->where('type', $storeType)->exists()) {
                 return null;
+            }
+
+            if (! empty($validated['phone'])) {
+                $user->profile()->updateOrCreate(['user_id' => $user->id], ['phone' => $validated['phone']]);
             }
 
             $microstore = Microstore::create([
@@ -126,7 +145,11 @@ class MicrostoreOwnerController extends BaseController
             $storeType,
         ));
 
-        return $this->success($microstore->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), 'Store application submitted for review.', 201);
+        return $this->success(
+            $this->withOwnerPhone($microstore->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), $user->fresh('profile')),
+            'Store application submitted for review.',
+            201,
+        );
     }
 
     public function update(Request $request): JsonResponse
@@ -134,17 +157,28 @@ class MicrostoreOwnerController extends BaseController
         $user = $request->user('api');
         $microstore = $this->ownedStoreOrFail($request, $user->id);
 
+        if ($request->has('phone')) {
+            $request->merge(['phone' => $this->normalizePhone($request->input('phone'))]);
+        }
+
         $validated = $request->validate([
             'name' => ['sometimes', 'string', 'max:150'],
             'tagline' => ['nullable', 'string', 'max:255'],
             'bio' => ['nullable', 'string'],
+            'phone' => ['sometimes', 'nullable', 'string', 'max:20', 'regex:/^\+?[0-9]{7,15}$/'],
             'logo_url' => ['nullable', 'url', 'max:500'],
             'banner_url' => ['nullable', 'url', 'max:500'],
             'theme_color' => ['nullable', 'string', 'max:20'],
             'settings' => ['nullable', 'array'],
             'logo' => ['sometimes', 'required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             'banner' => ['sometimes', 'required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+        ], [
+            'phone.regex' => 'Enter a valid phone number (7 to 15 digits, optional leading +).',
         ]);
+
+        $phoneProvided = array_key_exists('phone', $validated);
+        $phoneValue = $validated['phone'] ?? null;
+        unset($validated['phone']);
 
         $paths = [];
         $disk = Storage::disk('public');
@@ -159,7 +193,13 @@ class MicrostoreOwnerController extends BaseController
                 }
             }
 
-            $microstore->update($validated);
+            if ($validated !== []) {
+                $microstore->update($validated);
+            }
+
+            if ($phoneProvided && ! empty($phoneValue)) {
+                $user->profile()->updateOrCreate(['user_id' => $user->id], ['phone' => $phoneValue]);
+            }
         } catch (\Throwable $exception) {
             $disk->delete($paths);
             throw $exception;
@@ -167,7 +207,10 @@ class MicrostoreOwnerController extends BaseController
 
         ContentController::invalidateHomeCache();
 
-        return $this->success($microstore->fresh(), 'Microstore updated successfully.');
+        return $this->success(
+            $this->withOwnerPhone($microstore->fresh()->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), $user->fresh('profile')),
+            'Microstore updated successfully.',
+        );
     }
 
     public function resubmitApplication(Request $request): JsonResponse
@@ -190,7 +233,10 @@ class MicrostoreOwnerController extends BaseController
             return $store;
         });
 
-        return $this->success($store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), 'Application resubmitted for review.');
+        return $this->success(
+            $this->withOwnerPhone($store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS), $request->user('api')->loadMissing('profile')),
+            'Application resubmitted for review.',
+        );
     }
 
     private function audienceRules(): array
@@ -354,6 +400,24 @@ class MicrostoreOwnerController extends BaseController
         return Microstore::where('user_id', $userId)
             ->where('type', $this->resolveStoreType($request))
             ->firstOrFail();
+    }
+
+    private function normalizePhone(mixed $raw): ?string
+    {
+        if (! is_string($raw)) {
+            return null;
+        }
+
+        $normalized = preg_replace('/[\s().-]+/', '', trim($raw));
+
+        return $normalized !== null && $normalized !== '' ? $normalized : null;
+    }
+
+    private function withOwnerPhone(Microstore $store, User $user): Microstore
+    {
+        $store->setAttribute('owner_phone', $user->profile?->phone);
+
+        return $store;
     }
 
     private function resolveStoreType(Request $request): string

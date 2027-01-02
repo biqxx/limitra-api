@@ -40,6 +40,7 @@ class OnboardingNotificationsTest extends TestCase
         $createResponse = $this->actingAs($user, 'api')
             ->postJson('/api/v1/my-microstore', [
                 'name' => 'Star Boutique',
+                'phone' => '+2348012345678',
                 'social_handles' => [['platform' => 'YouTube', 'handle' => '@stars']],
                 'estimated_followers' => 1000,
             ])

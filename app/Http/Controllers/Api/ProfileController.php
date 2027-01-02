@@ -63,6 +63,11 @@ class ProfileController extends BaseController
     {
         /** @var User $user */
         $user = auth('api')->user();
+        if ($request->has('phone') && is_string($request->input('phone'))) {
+            $normalizedPhone = preg_replace('/[\s().-]+/', '', trim($request->input('phone')));
+            $request->merge(['phone' => $normalizedPhone !== '' ? $normalizedPhone : null]);
+        }
+
         $data = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:150'],
             'username' => ['sometimes', 'required', 'string', 'max:50', Rule::unique('users')->ignore($user)],
@@ -70,10 +75,12 @@ class ProfileController extends BaseController
             'first_name' => ['sometimes', 'nullable', 'string', 'max:100'],
             'middle_name' => ['sometimes', 'nullable', 'string', 'max:100'],
             'last_name' => ['sometimes', 'nullable', 'string', 'max:100'],
-            'phone' => ['sometimes', 'nullable', 'string', 'max:20'],
+            'phone' => ['sometimes', 'nullable', 'string', 'max:20', 'regex:/^\+?[0-9]{7,15}$/'],
             'date_of_birth' => ['sometimes', 'nullable', 'date', 'before:today'],
             'gender' => ['sometimes', 'nullable', 'in:female,male,non_binary,prefer_not_to_say'],
             'subscribe_to_newsletter' => ['sometimes', 'boolean'],
+        ], [
+            'phone.regex' => 'Enter a valid phone number (7 to 15 digits, optional leading +).',
         ]);
 
         $otp = null;
@@ -103,7 +110,7 @@ class ProfileController extends BaseController
                 $data['birthday'] = $data['date_of_birth'];
                 unset($data['date_of_birth']);
             }
-            $user->profile->update($data);
+            $user->profile()->updateOrCreate(['user_id' => $user->id], $data);
         });
 
         if ($otp) {

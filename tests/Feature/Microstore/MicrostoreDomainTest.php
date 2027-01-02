@@ -116,6 +116,7 @@ class MicrostoreDomainTest extends TestCase
         $createRes = $this->actingAs($this->creator, 'api')
             ->postJson('/api/v1/my-microstore', [
                 'name' => 'Alex Fashion Boutique',
+                'phone' => '+234 801-234-5678',
                 'social_handles' => [['platform' => 'Instagram', 'handle' => '@alex']],
                 'estimated_followers' => 1200,
                 'slug' => 'alex-boutique',
@@ -127,7 +128,8 @@ class MicrostoreDomainTest extends TestCase
         $createRes->assertCreated()
             ->assertJsonPath('data.name', 'Alex Fashion Boutique')
             ->assertJsonPath('data.slug', 'alex-boutique')
-            ->assertJsonPath('data.status', 'pending_review');
+            ->assertJsonPath('data.status', 'pending_review')
+            ->assertJsonPath('data.owner_phone', '+2348012345678');
 
         $microstoreId = $createRes->json('data.id');
 
@@ -599,5 +601,62 @@ class MicrostoreDomainTest extends TestCase
         $attribution->reverseOrder($order, 'order_fully_refunded');
         $this->assertSame('0.00', $first->fresh()->total_revenue);
         $this->assertSame('0.00', $second->fresh()->total_revenue);
+    }
+
+    public function test_store_owner_phone_validation_normalization_admin_visibility_and_public_privacy(): void
+    {
+        $applicant = User::factory()->create(['role' => 'user']);
+        $audience = [
+            'social_handles' => [['platform' => 'Instagram', 'handle' => '@phoneowner']],
+            'estimated_followers' => 5000,
+        ];
+
+        $this->actingAs($applicant, 'api')
+            ->postJson('/api/v1/my-microstore', ['name' => 'No Phone Store', ...$audience])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['phone']);
+
+        $storeRes = $this->actingAs($applicant, 'api')
+            ->postJson('/api/v1/my-microstore', [
+                'name' => 'Phone Ready Store',
+                'phone' => '+234 (802) 345-6789',
+                ...$audience,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.owner_phone', '+2348023456789');
+
+        $this->assertSame('+2348023456789', $applicant->fresh('profile')->profile?->phone);
+
+        $this->actingAs($applicant, 'api')
+            ->patchJson('/api/v1/my-microstore', ['phone' => '0809 876 5432'])
+            ->assertOk()
+            ->assertJsonPath('data.owner_phone', '08098765432');
+
+        $storeId = $storeRes->json('data.id');
+        $slug = $storeRes->json('data.slug');
+
+        $this->actingAs($this->admin, 'api')
+            ->postJson("/api/v1/admin/microstores/{$storeId}/moderate", [
+                'moderation_status' => 'approved',
+                'social_review_confirmed' => true,
+            ])
+            ->assertOk();
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/v1/admin/microstores?search=08098765432')
+            ->assertOk()
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.owner_phone', '08098765432');
+
+        $publicRes = $this->getJson("/api/v1/microstores/{$slug}")->assertOk();
+        $this->assertArrayNotHasKey('owner_phone', $publicRes->json('data'));
+        $this->assertArrayNotHasKey('profile', $publicRes->json('data.user') ?? []);
+
+        $noProfileUser = User::factory()->create(['role' => 'user']);
+        $noProfileUser->profile()->delete();
+        $this->actingAs($noProfileUser, 'api')
+            ->patchJson('/api/v1/profile', ['phone' => '+234 803-111-2222'])
+            ->assertOk()
+            ->assertJsonPath('data.phone', '+2348031112222');
     }
 }

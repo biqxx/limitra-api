@@ -51,7 +51,7 @@ class ContentController extends BaseController
     {
         $channel = (string) $request->input('channel', 'web');
         $version = (string) Cache::get('storefront:home:version', '1');
-        $cacheKey = "storefront:home:5:v{$version}:{$channel}";
+        $cacheKey = "storefront:home:6:v{$version}:{$channel}";
 
         $payload = Cache::remember($cacheKey, 1800, function () use ($channel, $request, $topPicksService): array {
             $now = now();
@@ -120,7 +120,7 @@ class ContentController extends BaseController
             }
 
             $flashDealIds = $flashDeals->pluck('id')->map(static fn ($id): int => (int) $id)->all();
-            $topPicks = $topPicksService->resolveForHome(excludeIds: $flashDealIds, limit: AiTopPicksService::DEFAULT_LIMIT);
+            $topPicks = $topPicksService->resolveForHome(excludeIds: $flashDealIds, limit: AiTopPicksService::DEFAULT_HOME_LIMIT);
 
             $featuredProducts = Product::query()
                 ->with($summaryRelations)
@@ -132,7 +132,7 @@ class ContentController extends BaseController
                 ->get();
             if ($featuredProducts->isEmpty()) {
                 $flashDealIds = $flashDeals->pluck('id')->map(static fn ($id): int => (int) $id)->all();
-            $topPicks = $topPicksService->resolveForHome(excludeIds: $flashDealIds, limit: AiTopPicksService::DEFAULT_LIMIT);
+            $topPicks = $topPicksService->resolveForHome(excludeIds: $flashDealIds, limit: AiTopPicksService::DEFAULT_HOME_LIMIT);
 
             $featuredProducts = Product::query()
                     ->with($summaryRelations)

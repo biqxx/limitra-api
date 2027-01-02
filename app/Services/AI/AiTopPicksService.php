@@ -2,6 +2,7 @@
 
 namespace App\Services\AI;
 
+use App\Jobs\AI\RefreshAiTopPicksJob;
 use App\Models\Analytics\CartEvent;
 use App\Models\Cart\Favorite;
 use App\Models\Content\ContentEntry;
@@ -13,6 +14,7 @@ use App\Services\Catalog\ProductSearchService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use JsonException;
@@ -23,9 +25,15 @@ class AiTopPicksService
 {
     public const CONTENT_SLUG = 'home-top-picks';
 
-    public const DEFAULT_LIMIT = 10;
+    public const DEFAULT_CURATED_LIMIT = 100;
 
-    public const MAX_PER_CATEGORY = 2;
+    public const DEFAULT_HOME_LIMIT = 10;
+
+    public const DEFAULT_LIMIT = self::DEFAULT_CURATED_LIMIT;
+
+    public const HOME_MAX_PER_CATEGORY = 2;
+
+    private const AI_STAGE3_TARGET = 30;
 
     private const SUMMARY_RELATIONS = ['category', 'subcategory', 'productImages'];
 
@@ -35,20 +43,21 @@ class AiTopPicksService
     ) {}
 
     /**
-     * Run the full two-stage AI curation pipeline:
+     * Run the full two-stage AI curation pipeline for up to 100 Top Picks:
      * 1) Ask AI for hot Nigerian consumer search concepts using ONLY Limitra's category taxonomy.
-     * 2) Search Limitra's catalog for eligible (active, in-stock, imaged, non-adult) matches per concept.
-     * 3) Ask AI to verify the compact shortlist against quality & diversity criteria and pick the top items.
-     *
-     * Falls back cleanly to deterministic hybrid selection if OpenRouter is unavailable.
+     * 2) Search Limitra's catalog per concept + sample per active category for balanced coverage.
+     * 3) Ask AI to verify the compact shortlist against quality & diversity criteria and rank the hero picks.
+     * 4) Top up remaining slots (up to $limit, default 100) from concept matches + per-category hybrid pool.
      *
      * @param  list<int>  $excludeIds
      * @return array<string, mixed>
      */
-    public function refresh(int $limit = self::DEFAULT_LIMIT, array $excludeIds = [], ?int $actorId = null): array
+    public function refresh(int $limit = self::DEFAULT_CURATED_LIMIT, array $excludeIds = [], ?int $actorId = null): array
     {
-        $limit = max(4, min(20, $limit));
+        $limit = max(4, min(150, $limit));
         $taxonomy = $this->eligibleTaxonomy();
+        $categoryCount = max(1, count($taxonomy));
+        $curatedCapPerCat = $this->categoryCapForLimit($limit, $categoryCount);
         $excludeIds = array_values(array_unique(array_filter(array_map('intval', $excludeIds), static fn (int $id): bool => $id > 0)));
 
         $concepts = [];
@@ -56,6 +65,7 @@ class AiTopPicksService
         $modelUsed = null;
         $source = 'hybrid';
         $errorMessage = null;
+        $shortlist = collect();
 
         if (filled(config('ai.openrouter.api_key')) && $taxonomy !== []) {
             try {
@@ -64,14 +74,15 @@ class AiTopPicksService
                 $concepts = $ideation['concepts'];
                 $modelUsed = $ideation['model'];
 
-                // Stage 2: Search catalog for eligible products matching each AI concept + high-signal items.
+                // Stage 2: Search catalog for eligible products matching each AI concept + per-category highlights.
                 $shortlist = $this->buildCandidateShortlist($concepts, $excludeIds);
 
                 if ($shortlist->isNotEmpty()) {
-                    // Stage 3: AI verifies the compact shortlist (~40-55 items) and picks the final ranked list.
-                    $curation = $this->curateShortlistWithAi($shortlist, $limit);
+                    // Stage 3: AI verifies the compact shortlist (~60-75 items) and selects the ranked hero picks.
+                    $aiTarget = min($limit, self::AI_STAGE3_TARGET);
+                    $curation = $this->curateShortlistWithAi($shortlist, $aiTarget);
                     $modelUsed = $curation['model'] ?? $modelUsed;
-                    $picks = $this->validateAndDiversifyPicks($curation['picks'], $shortlist, $limit);
+                    $picks = $this->validateAndDiversifyPicks($curation['picks'], $shortlist, $aiTarget, $curatedCapPerCat);
                     if ($picks !== []) {
                         $source = 'ai';
                     }
@@ -84,9 +95,9 @@ class AiTopPicksService
             }
         }
 
-        // Top up or fallback deterministically so we always store a full, diverse set of picks.
+        // Fill remaining slots up to $limit (100) using remaining concept matches first, then per-category hybrid pool.
         if (count($picks) < $limit) {
-            $pickedIds = array_column($picks, 'product_id');
+            $pickedSet = array_fill_keys(array_column($picks, 'product_id'), true);
             $categoryCounts = [];
             foreach ($picks as $pick) {
                 $cid = (int) ($pick['category_id'] ?? 0);
@@ -95,29 +106,63 @@ class AiTopPicksService
                 }
             }
 
-            $backfill = $this->hybridFallback(
-                limit: $limit - count($picks),
-                excludeIds: array_merge($excludeIds, $pickedIds),
-                existingCategoryCounts: $categoryCounts,
-            );
+            // First prefer remaining AI-concept-matched candidates from Stage 2.
+            foreach ($shortlist as $entry) {
+                /** @var Product $product */
+                $product = $entry['product'];
+                $pid = (int) $product->id;
+                if (isset($pickedSet[$pid]) || empty($entry['matched_concept'])) {
+                    continue;
+                }
+                $cid = (int) ($product->category_id ?? 0);
+                if ($cid > 0 && ($categoryCounts[$cid] ?? 0) >= $curatedCapPerCat) {
+                    continue;
+                }
 
-            foreach ($backfill as $product) {
+                $pickedSet[$pid] = true;
+                if ($cid > 0) {
+                    $categoryCounts[$cid] = ($categoryCounts[$cid] ?? 0) + 1;
+                }
                 $picks[] = [
-                    'product_id' => (int) $product->id,
-                    'category_id' => (int) ($product->category_id ?? 0),
-                    'reason' => $product->is_featured || $product->is_bestseller
-                        ? 'Featured catalog pick'
-                        : ($product->hasActiveDiscount() ? 'Great value deal in stock' : 'Popular catalog pick'),
-                    'concept' => null,
-                    'source' => 'hybrid',
+                    'product_id' => $pid,
+                    'category_id' => $cid,
+                    'reason' => 'Matches trending Nigerian search: '.$entry['matched_concept'],
+                    'concept' => $entry['matched_concept'],
+                    'source' => 'ai_search',
                 ];
+
+                if (count($picks) >= $limit) {
+                    break;
+                }
+            }
+
+            // Then backfill cleanly via per-category hybrid scoring up to $limit.
+            if (count($picks) < $limit) {
+                $backfill = $this->hybridFallback(
+                    limit: $limit - count($picks),
+                    excludeIds: array_merge($excludeIds, array_keys($pickedSet)),
+                    existingCategoryCounts: $categoryCounts,
+                    maxPerCategory: $curatedCapPerCat,
+                );
+
+                foreach ($backfill as $product) {
+                    $picks[] = [
+                        'product_id' => (int) $product->id,
+                        'category_id' => (int) ($product->category_id ?? 0),
+                        'reason' => $product->is_featured || $product->is_bestseller
+                            ? 'Featured catalog pick'
+                            : ($product->hasActiveDiscount() ? 'Great value deal in stock' : 'Popular catalog pick'),
+                        'concept' => null,
+                        'source' => 'hybrid',
+                    ];
+                }
             }
         }
 
         $productIds = array_values(array_map(static fn (array $p): int => (int) $p['product_id'], $picks));
 
         $payload = [
-            'version' => 1,
+            'version' => 2,
             'source' => $source,
             'model' => $modelUsed,
             'triggered_by' => $actorId,
@@ -134,61 +179,70 @@ class AiTopPicksService
     }
 
     /**
-     * Resolve live, currently in-stock Top Picks for the storefront homepage.
-     * Uses persisted AI picks first and backfills any out-of-stock/excluded items via hybrid scoring.
+     * Resolve live, currently in-stock Top Picks for the storefront homepage (default 10)
+     * with strict per-category diversity (max 2 per category on homepage).
      *
      * @param  list<int>  $excludeIds
      * @return Collection<int, Product>
      */
-    public function resolveForHome(array $excludeIds = [], int $limit = self::DEFAULT_LIMIT): Collection
+    public function resolveForHome(array $excludeIds = [], int $limit = self::DEFAULT_HOME_LIMIT): Collection
     {
-        $limit = max(1, min(20, $limit));
-        $excludeSet = array_fill_keys(array_map('intval', $excludeIds), true);
+        return $this->resolveProducts(
+            limit: $limit,
+            excludeIds: $excludeIds,
+            maxPerCategory: self::HOME_MAX_PER_CATEGORY,
+            autoDispatch: true,
+        );
+    }
+
+    /**
+     * Resolve ordered curated Top Pick product IDs (default 100) for `/shop/top-picks`.
+     *
+     * @param  list<int>  $excludeIds
+     * @return list<int>
+     */
+    public function resolveCuratedIds(int $limit = self::DEFAULT_CURATED_LIMIT, array $excludeIds = []): array
+    {
+        $limit = max(1, min(150, $limit));
+        $categoryCount = max(1, count($this->eligibleCategoryIds()));
+        $cap = $this->categoryCapForLimit($limit, $categoryCount);
+
+        return $this->resolveProducts(
+            limit: $limit,
+            excludeIds: $excludeIds,
+            maxPerCategory: $cap,
+            autoDispatch: true,
+        )->pluck('id')->map(static fn ($id): int => (int) $id)->values()->all();
+    }
+
+    /**
+     * Queue a one-time background AI Top Picks refresh if no v2 (100-pick) selection exists yet.
+     */
+    public function dispatchRefreshIfNeeded(): void
+    {
+        if (! filled(config('ai.openrouter.api_key'))) {
+            return;
+        }
 
         $stored = $this->storedSelection();
-        $storedIds = array_values(array_filter(
-            array_map('intval', is_array($stored['product_ids'] ?? null) ? $stored['product_ids'] : []),
-            static fn (int $id): bool => $id > 0 && ! isset($excludeSet[$id]),
-        ));
-
-        $resolved = collect();
-        $categoryCounts = [];
-
-        if ($storedIds !== []) {
-            $byId = $this->eligibleBaseQuery()
-                ->with(self::SUMMARY_RELATIONS)
-                ->withCount('variants')
-                ->whereIn('id', $storedIds)
-                ->get()
-                ->keyBy('id');
-
-            foreach ($storedIds as $id) {
-                $product = $byId->get($id);
-                if (! $product) {
-                    continue;
-                }
-                $resolved->push($product);
-                $cid = (int) ($product->category_id ?? 0);
-                if ($cid > 0) {
-                    $categoryCounts[$cid] = ($categoryCounts[$cid] ?? 0) + 1;
-                }
-                if ($resolved->count() >= $limit) {
-                    break;
-                }
-            }
+        $storedCount = is_array($stored['product_ids'] ?? null) ? count($stored['product_ids']) : 0;
+        $isCurrentAi = ($stored['version'] ?? 1) >= 2 && ($stored['source'] ?? null) === 'ai' && $storedCount >= 50;
+        if ($isCurrentAi) {
+            return;
         }
 
-        if ($resolved->count() < $limit) {
-            $alreadyIds = array_merge($excludeIds, $resolved->pluck('id')->map(static fn ($id): int => (int) $id)->all());
-            $backfill = $this->hybridFallback(
-                limit: $limit - $resolved->count(),
-                excludeIds: $alreadyIds,
-                existingCategoryCounts: $categoryCounts,
-            );
-            $resolved = $resolved->concat($backfill);
+        // Guard with a 15-minute lock so concurrent homepage hits only queue one refresh job.
+        if (! Cache::add('ai:top-picks:auto-dispatched', now()->toIso8601String(), 900)) {
+            return;
         }
 
-        return $resolved->take($limit)->values();
+        try {
+            RefreshAiTopPicksJob::dispatch(self::DEFAULT_CURATED_LIMIT);
+        } catch (Throwable $exception) {
+            Log::warning('Could not dispatch initial AI Top Picks refresh job', [
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -212,30 +266,52 @@ class AiTopPicksService
     }
 
     /**
-     * Deterministic hybrid Top Picks fallback (works on Day 1 with zero customer data
-     * and automatically incorporates orders, cart adds, favourites, and ratings as they grow).
+     * Deterministic per-category hybrid Top Picks fallback:
+     * Samples eligible products from EVERY active non-age-gated category so no single
+     * recently-uploaded category can dominate Top Picks.
      *
      * @param  list<int>  $excludeIds
      * @param  array<int, int>  $existingCategoryCounts
      * @return Collection<int, Product>
      */
-    public function hybridFallback(int $limit = self::DEFAULT_LIMIT, array $excludeIds = [], array $existingCategoryCounts = []): Collection
-    {
+    public function hybridFallback(
+        int $limit = self::DEFAULT_HOME_LIMIT,
+        array $excludeIds = [],
+        array $existingCategoryCounts = [],
+        ?int $maxPerCategory = null,
+    ): Collection {
         if ($limit <= 0) {
             return collect();
         }
 
-        $candidates = $this->eligibleBaseQuery()
-            ->with(self::SUMMARY_RELATIONS)
-            ->withCount('variants')
-            ->when($excludeIds !== [], fn (Builder $q) => $q->whereNotIn('id', $excludeIds))
-            ->orderByDesc('is_featured')
-            ->orderByDesc('is_bestseller')
-            ->orderByRaw('CASE WHEN compare_at_price IS NOT NULL AND compare_at_price > price THEN 0 ELSE 1 END')
-            ->orderByDesc('average_rating')
-            ->latest('id')
-            ->limit(120)
-            ->get();
+        $categoryIds = $this->eligibleCategoryIds();
+        if ($categoryIds === []) {
+            return collect();
+        }
+
+        $cap = $maxPerCategory ?? $this->categoryCapForLimit($limit, count($categoryIds));
+        $perCatSample = max(6, min(20, (int) ceil(($limit * 1.8) / count($categoryIds)) + 4));
+
+        // Sample per category so every department gets fair representation regardless of upload order.
+        $candidates = collect();
+        foreach ($categoryIds as $cid) {
+            $batch = $this->eligibleBaseQuery()
+                ->with(self::SUMMARY_RELATIONS)
+                ->withCount('variants')
+                ->where('category_id', $cid)
+                ->when($excludeIds !== [], fn (Builder $q) => $q->whereNotIn('id', $excludeIds))
+                ->orderByDesc('is_featured')
+                ->orderByDesc('is_bestseller')
+                ->orderByRaw('CASE WHEN compare_at_price IS NOT NULL AND compare_at_price > price THEN 0 ELSE 1 END')
+                ->orderByDesc('average_rating')
+                ->latest('id')
+                ->limit($perCatSample)
+                ->get();
+
+            if ($batch->isNotEmpty()) {
+                $candidates = $candidates->concat($batch);
+            }
+        }
 
         if ($candidates->isEmpty()) {
             return collect();
@@ -244,7 +320,8 @@ class AiTopPicksService
         $signals = $this->customerSignals($candidates->pluck('id')->all());
         $daySeed = (int) now()->format('Ymd');
 
-        $scored = $candidates->map(function (Product $p) use ($signals, $daySeed): array {
+        $scoredByCat = [];
+        foreach ($candidates as $p) {
             $score = 0.0;
             if ($p->is_featured) {
                 $score += 30.0;
@@ -278,48 +355,164 @@ class AiTopPicksService
             // Deterministic gentle daily tie-breaker so picks stay fresh day-to-day.
             $tieBreaker = ((crc32("{$daySeed}:{$p->id}") % 1000) / 1000.0) * 2.0;
 
-            return [
+            $cid = (int) ($p->category_id ?? 0);
+            $scoredByCat[$cid][] = [
                 'product' => $p,
                 'score' => $score + $tieBreaker,
             ];
-        })->sortByDesc('score')->values();
-
-        $selected = collect();
-        $categoryCounts = $existingCategoryCounts;
-
-        // Pass 1: enforce category diversity (max 2 per category).
-        foreach ($scored as $entry) {
-            /** @var Product $p */
-            $p = $entry['product'];
-            $cid = (int) ($p->category_id ?? 0);
-            if ($cid > 0 && ($categoryCounts[$cid] ?? 0) >= self::MAX_PER_CATEGORY) {
-                continue;
-            }
-            $selected->push($p);
-            if ($cid > 0) {
-                $categoryCounts[$cid] = ($categoryCounts[$cid] ?? 0) + 1;
-            }
-            if ($selected->count() >= $limit) {
-                return $selected;
-            }
         }
 
-        // Pass 2: relax cap only if catalog has very few categories.
-        $pickedIds = $selected->pluck('id')->all();
-        foreach ($scored as $entry) {
-            /** @var Product $p */
-            $p = $entry['product'];
-            if (in_array($p->id, $pickedIds, true)) {
-                continue;
+        // Sort each category's products by descending score, then order categories by their top score.
+        foreach ($scoredByCat as $cid => $entries) {
+            usort($entries, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
+            $scoredByCat[$cid] = $entries;
+        }
+        uasort($scoredByCat, static fn (array $a, array $b): int => ($b[0]['score'] ?? 0) <=> ($a[0]['score'] ?? 0));
+
+        // Round-robin across categories up to $cap per category so every page & top 10 stays diverse.
+        $selected = collect();
+        $categoryCounts = $existingCategoryCounts;
+        $pickedIds = [];
+        $round = 0;
+
+        while ($selected->count() < $limit) {
+            $addedThisRound = false;
+            foreach ($scoredByCat as $cid => $entries) {
+                if (($categoryCounts[$cid] ?? 0) >= $cap) {
+                    continue;
+                }
+                if (! isset($entries[$round])) {
+                    continue;
+                }
+                /** @var Product $p */
+                $p = $entries[$round]['product'];
+                if (isset($pickedIds[$p->id])) {
+                    continue;
+                }
+                $selected->push($p);
+                $pickedIds[$p->id] = true;
+                $categoryCounts[$cid] = ($categoryCounts[$cid] ?? 0) + 1;
+                $addedThisRound = true;
+
+                if ($selected->count() >= $limit) {
+                    return $selected;
+                }
             }
-            $selected->push($p);
-            $pickedIds[] = $p->id;
-            if ($selected->count() >= $limit) {
+            if (! $addedThisRound) {
                 break;
+            }
+            $round++;
+        }
+
+        // Pass 2: relax per-category cap only if fewer than $limit products were available under the cap.
+        if ($selected->count() < $limit) {
+            $remaining = collect($scoredByCat)
+                ->flatten(1)
+                ->sortByDesc('score');
+
+            foreach ($remaining as $entry) {
+                /** @var Product $p */
+                $p = $entry['product'];
+                if (isset($pickedIds[$p->id])) {
+                    continue;
+                }
+                $selected->push($p);
+                $pickedIds[$p->id] = true;
+                if ($selected->count() >= $limit) {
+                    break;
+                }
             }
         }
 
         return $selected;
+    }
+
+    /**
+     * @param  list<int>  $excludeIds
+     * @return Collection<int, Product>
+     */
+    private function resolveProducts(int $limit, array $excludeIds, int $maxPerCategory, bool $autoDispatch): Collection
+    {
+        $limit = max(1, min(150, $limit));
+        $excludeSet = array_fill_keys(array_map('intval', $excludeIds), true);
+
+        if ($autoDispatch) {
+            $this->dispatchRefreshIfNeeded();
+        }
+
+        $stored = $this->storedSelection();
+        $storedIds = array_values(array_filter(
+            array_map('intval', is_array($stored['product_ids'] ?? null) ? $stored['product_ids'] : []),
+            static fn (int $id): bool => $id > 0 && ! isset($excludeSet[$id]),
+        ));
+
+        $resolved = collect();
+        $categoryCounts = [];
+
+        if ($storedIds !== []) {
+            $byId = $this->eligibleBaseQuery()
+                ->with(self::SUMMARY_RELATIONS)
+                ->withCount('variants')
+                ->whereIn('id', $storedIds)
+                ->get()
+                ->keyBy('id');
+
+            foreach ($storedIds as $id) {
+                $product = $byId->get($id);
+                if (! $product) {
+                    continue;
+                }
+                $cid = (int) ($product->category_id ?? 0);
+                if ($cid > 0 && ($categoryCounts[$cid] ?? 0) >= $maxPerCategory) {
+                    continue;
+                }
+                $resolved->push($product);
+                if ($cid > 0) {
+                    $categoryCounts[$cid] = ($categoryCounts[$cid] ?? 0) + 1;
+                }
+                if ($resolved->count() >= $limit) {
+                    break;
+                }
+            }
+        }
+
+        if ($resolved->count() < $limit) {
+            $alreadyIds = array_merge($excludeIds, $resolved->pluck('id')->map(static fn ($id): int => (int) $id)->all());
+            $backfill = $this->hybridFallback(
+                limit: $limit - $resolved->count(),
+                excludeIds: $alreadyIds,
+                existingCategoryCounts: $categoryCounts,
+                maxPerCategory: $maxPerCategory,
+            );
+            $resolved = $resolved->concat($backfill);
+        }
+
+        return $resolved->take($limit)->values();
+    }
+
+    private function categoryCapForLimit(int $limit, int $categoryCount): int
+    {
+        if ($limit <= self::DEFAULT_HOME_LIMIT) {
+            return self::HOME_MAX_PER_CATEGORY;
+        }
+
+        return max(self::HOME_MAX_PER_CATEGORY, (int) ceil($limit / max(1, $categoryCount)) + 3);
+    }
+
+    /** @return list<int> */
+    private function eligibleCategoryIds(): array
+    {
+        return Category::query()
+            ->whereNull('parent_id')
+            ->where('active', true)
+            ->where(fn (Builder $q) => $q->where('age_gated', false)->orWhereNull('age_gated'))
+            ->where('slug', '!=', 'adult')
+            ->orderBy('sort_order')
+            ->orderBy('name')
+            ->pluck('id')
+            ->map(static fn ($id): int => (int) $id)
+            ->values()
+            ->all();
     }
 
     /**
@@ -346,7 +539,7 @@ class AiTopPicksService
     }
 
     /**
-     * Stage 1: Ask AI to suggest 14-16 hot Nigerian e-commerce search concepts based only on our categories.
+     * Stage 1: Ask AI to suggest 16-18 hot Nigerian e-commerce search concepts based only on our categories.
      *
      * @param  list<array{slug: string, name: string, subcategories: list<string>}>  $taxonomy
      * @return array{model: string, concepts: list<array{query: string, category_slug: ?string, min_price_ngn: ?int, max_price_ngn: ?int, rationale: string}>}
@@ -365,14 +558,14 @@ You are a senior Nigerian e-commerce merchandiser for Limitra (limitra.com.ng), 
 Today is {$monthYear}.
 
 Your job is Stage 1 of Top Picks curation:
-Given ONLY our active store categories below, propose 14 to 16 specific, high-demand product search concepts that Nigerian online shoppers actively love buying right now (considering Nigerian everyday needs, lifestyle, weather/season, giftability, and impulse value).
+Given ONLY our active store categories below, propose 16 to 18 specific, high-demand product search concepts that Nigerian online shoppers actively love buying right now (considering Nigerian everyday needs, lifestyle, weather/season, giftability, and impulse value).
 
 Active storefront categories (format: slug: Name (Subcategories)):
 {$taxonomyLines}
 
 Rules:
-- Spread concepts across at least 6 different categories so the homepage looks rich and varied.
-- Use short, searchable 2-to-4 word product keywords that will match real catalog titles (e.g. "20000mAh power bank", "wireless earbuds", "human hair wig", "vitamin c serum", "men sneakers", "smart watch", "rechargeable fan", "air fryer", "oud perfume", "laptop backpack").
+- Spread concepts across ALL active categories above (at least 8 different categories) so the homepage and Top Picks page feel rich and varied.
+- Use short, searchable 2-to-3 word product keywords that will match real catalog titles (e.g. "power bank", "wireless earbuds", "human hair wig", "vitamin c serum", "men sneakers", "smart watch", "bluetooth speaker", "air fryer", "oud perfume", "laptop backpack", "blender", "crossbody bag").
 - Avoid ultra-niche spare parts, obscure accessories, or age-restricted adult items.
 - Only use category_slug values from the list above.
 - Suggest realistic Nigerian Naira price bounds (min_price_ngn, max_price_ngn) for sweet-spot consumer appeal.
@@ -380,9 +573,9 @@ Rules:
 {"concepts":[{"query":"wireless earbuds","category_slug":"electronics","min_price_ngn":10000,"max_price_ngn":120000,"rationale":"High everyday demand among Nigerian commuters and students."}]}
 PROMPT;
 
-        $userPrompt = 'Generate 15 high-converting Nigerian shopper hot-purchase search concepts across our categories for our homepage Top Picks.';
+        $userPrompt = 'Generate 18 high-converting Nigerian shopper hot-purchase search concepts spread evenly across our categories for our Top Picks.';
 
-        $response = $this->callOpenRouterJson($systemPrompt, $userPrompt, maxTokens: 1600, temperature: 0.35);
+        $response = $this->callOpenRouterJson($systemPrompt, $userPrompt, maxTokens: 1800, temperature: 0.35);
         $validSlugs = array_fill_keys(array_column($taxonomy, 'slug'), true);
         $rawConcepts = $response['data']['concepts'] ?? (array_is_list($response['data']) ? $response['data'] : []);
 
@@ -417,7 +610,7 @@ PROMPT;
                 'rationale' => mb_substr(trim((string) ($item['rationale'] ?? '')), 0, 160),
             ];
 
-            if (count($concepts) >= 16) {
+            if (count($concepts) >= 18) {
                 break;
             }
         }
@@ -430,7 +623,7 @@ PROMPT;
 
     /**
      * Stage 2: Search Limitra's catalog for eligible products matching each AI concept,
-     * plus blend in featured / high-signal items so the final shortlist is ~45-60 items.
+     * plus blend per-category diverse highlights so the AI shortlist covers every department.
      *
      * @param  list<array{query: string, category_slug: ?string, min_price_ngn: ?int, max_price_ngn: ?int, rationale: string}>  $concepts
      * @param  list<int>  $excludeIds
@@ -452,12 +645,11 @@ PROMPT;
             $term = $concept['query'];
             $catId = $concept['category_slug'] !== null ? ($categoryIdBySlug[$concept['category_slug']] ?? null) : null;
 
-            $matches = $this->searchEligibleForConcept($term, $catId, $concept['min_price_ngn'], $concept['max_price_ngn'], $excludeIds, 4);
+            $matches = $this->searchEligibleForConcept($term, $catId, $concept['min_price_ngn'], $concept['max_price_ngn'], $excludeIds, 6);
             if ($matches->isEmpty() && $catId !== null) {
-                // Retry across all eligible categories without strict price bounds if narrow filter found nothing.
-                $matches = $this->searchEligibleForConcept($term, null, null, null, $excludeIds, 3);
+                $matches = $this->searchEligibleForConcept($term, null, null, null, $excludeIds, 4);
             } elseif ($matches->isEmpty() && ($concept['min_price_ngn'] !== null || $concept['max_price_ngn'] !== null)) {
-                $matches = $this->searchEligibleForConcept($term, $catId, null, null, $excludeIds, 3);
+                $matches = $this->searchEligibleForConcept($term, $catId, null, null, $excludeIds, 4);
             }
 
             foreach ($matches as $product) {
@@ -470,8 +662,8 @@ PROMPT;
             }
         }
 
-        // Blend in top featured / bestseller / hybrid items so real catalog highlights are always considered.
-        $signalProducts = $this->hybridFallback(12, array_merge($excludeIds, array_keys($pool)));
+        // Blend per-category diverse highlights (up to 24 across all categories) so every department is represented.
+        $signalProducts = $this->hybridFallback(24, array_merge($excludeIds, array_keys($pool)));
         foreach ($signalProducts as $product) {
             if (! isset($pool[$product->id])) {
                 $pool[$product->id] = [
@@ -488,7 +680,6 @@ PROMPT;
         $signals = $this->customerSignals(array_keys($pool));
 
         return collect($pool)
-            ->take(56)
             ->map(static function (array $entry) use ($signals): array {
                 /** @var Product $p */
                 $p = $entry['product'];
@@ -535,14 +726,15 @@ PROMPT;
     }
 
     /**
-     * Stage 3: Ask AI to verify the compact shortlist and select the final ranked Top Picks.
+     * Stage 3: Ask AI to verify the compact shortlist (capped at 72 diverse candidates)
+     * and select the final ranked hero Top Picks.
      *
      * @param  Collection<int, array{product: Product, matched_concept: ?string, customer_interest: bool}>  $shortlist
      * @return array{model: string, picks: list<array{product_id: int, reason: string, concept: ?string}>}
      */
     private function curateShortlistWithAi(Collection $shortlist, int $limit): array
     {
-        $items = $shortlist->map(static function (array $entry): array {
+        $items = $shortlist->take(72)->map(static function (array $entry): array {
             /** @var Product $p */
             $p = $entry['product'];
 
@@ -568,7 +760,7 @@ Evaluate the pre-filtered candidate products below and select EXACTLY {$limit} (
 1. Genuine Nigerian shopper appeal: desirable everyday products Nigerians actively search for and buy online (phones, power banks, earbuds, fashion, wigs/beauty, fragrances, home essentials, watches, sneakers, etc.).
 2. Quality & trust: clear, well-named product (reject vague/garbled titles, obscure replacement parts, or cheap filler cables/cases unless truly compelling).
 3. Strong Naira value: fair, attractive price (especially discounted or standout items).
-4. Category diversity: pick AT MOST 2 products from any single category so the homepage feels curated and diverse.
+4. Category diversity: order the FIRST 10 picks with AT MOST 2 products per category across at least 5 distinct categories (these 10 appear on the homepage!), and keep strong category diversity across the remaining picks.
 5. No near-duplicates: do not pick two nearly identical items.
 6. Respect signals: give extra weight to candidates with `featured: true` or `customer_interest: true` when they also fit the quality bar.
 
@@ -583,7 +775,7 @@ PROMPT;
         $json = json_encode(['candidates' => $items], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $userPrompt = "Review these candidates and select the best {$limit} Top Picks for Limitra Nigeria:\n{$json}";
 
-        $response = $this->callOpenRouterJson($systemPrompt, $userPrompt, maxTokens: 1400, temperature: 0.15);
+        $response = $this->callOpenRouterJson($systemPrompt, $userPrompt, maxTokens: 2400, temperature: 0.15);
         $rawPicks = $response['data']['picks'] ?? $response['data']['results'] ?? (array_is_list($response['data']) ? $response['data'] : []);
 
         $conceptById = $shortlist->mapWithKeys(static fn (array $e): array => [(int) $e['product']->id => $e['matched_concept']])->all();
@@ -608,13 +800,14 @@ PROMPT;
     }
 
     /**
-     * Hard server-side validation: keep only shortlisted IDs, deduplicate, and enforce max 2 per category.
+     * Hard server-side validation: keep only shortlisted IDs, deduplicate, enforce max 2 per category
+     * in the top 10 homepage slots and $maxPerCategory across the full curated set.
      *
      * @param  list<array{product_id: int, reason: string, concept: ?string}>  $rawPicks
      * @param  Collection<int, array{product: Product, matched_concept: ?string, customer_interest: bool}>  $shortlist
      * @return list<array{product_id: int, category_id: int, reason: string, concept: ?string, source: string}>
      */
-    private function validateAndDiversifyPicks(array $rawPicks, Collection $shortlist, int $limit): array
+    private function validateAndDiversifyPicks(array $rawPicks, Collection $shortlist, int $limit, int $maxPerCategory): array
     {
         $byId = $shortlist->keyBy(static fn (array $entry): int => (int) $entry['product']->id);
         $seen = [];
@@ -629,7 +822,8 @@ PROMPT;
             /** @var Product $product */
             $product = $byId->get($pid)['product'];
             $cid = (int) ($product->category_id ?? 0);
-            if ($cid > 0 && ($categoryCounts[$cid] ?? 0) >= self::MAX_PER_CATEGORY) {
+            $effectiveCap = count($valid) < self::DEFAULT_HOME_LIMIT ? self::HOME_MAX_PER_CATEGORY : $maxPerCategory;
+            if ($cid > 0 && ($categoryCounts[$cid] ?? 0) >= $effectiveCap) {
                 continue;
             }
 
@@ -766,7 +960,7 @@ PROMPT;
     /**
      * @return array{model: string, data: array<string, mixed>}
      */
-    private function callOpenRouterJson(string $systemPrompt, string $userPrompt, int $maxTokens = 1600, float $temperature = 0.2): array
+    private function callOpenRouterJson(string $systemPrompt, string $userPrompt, int $maxTokens = 1800, float $temperature = 0.2): array
     {
         $models = $this->models();
         if ($models === []) {

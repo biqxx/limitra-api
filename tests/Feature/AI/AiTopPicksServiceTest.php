@@ -171,17 +171,59 @@ class AiTopPicksServiceTest extends TestCase
         $this->assertNotContains($adultItem->id, $result['product_ids']);
 
         // Live /home endpoint serves the curated top_picks.
-        $homeRes = $this->getJson('/api/v1/content/home')->assertOk();
+        $homeRes = $this->getJson('/api/v1/home')->assertOk();
         $topPickIds = array_column($homeRes->json('data.top_picks'), 'id');
         $this->assertContains($powerBank->id, $topPickIds);
         $this->assertContains($wig->id, $topPickIds);
         $this->assertNotContains($adultItem->id, $topPickIds);
         $this->assertNotContains($outOfStock->id, $topPickIds);
 
+        // /api/v1/products?top_picks=1 returns curated picks in exact AI rank order.
+        $shopTopRes = $this->getJson('/api/v1/products?top_picks=1&sort=relevance&per_page=30')->assertOk();
+        $shopIds = array_column($shopTopRes->json('data.items'), 'id');
+        $this->assertSame([$powerBank->id, $wig->id, $earbuds->id, $sneakers->id], array_slice($shopIds, 0, 4));
+
         // If an AI-picked item later goes out of stock, resolveForHome skips it automatically.
         $powerBank->update(['stock' => 0]);
         $resolvedAfterOos = $service->resolveForHome(limit: 4)->pluck('id')->all();
         $this->assertNotContains($powerBank->id, $resolvedAfterOos);
+    }
+
+    public function test_hybrid_fallback_samples_per_category_so_newest_uploads_do_not_dominate(): void
+    {
+        config(['ai.openrouter.api_key' => null]);
+
+        $phones = Category::create(['name' => 'Phones', 'slug' => 'phones', 'active' => true]);
+        $beauty = Category::create(['name' => 'Beauty', 'slug' => 'beauty', 'active' => true]);
+
+        $olderPhone = Product::create([
+            'category_id' => $phones->id,
+            'name' => 'Samsung Galaxy Phone',
+            'slug' => 'samsung-galaxy-phone',
+            'brand' => 'Samsung',
+            'price' => 240000,
+            'stock' => 5,
+            'status' => 'active',
+            'images' => ['https://cdn.example.com/phone.jpg'],
+        ]);
+
+        // Flood newer product IDs with a single category.
+        for ($i = 1; $i <= 15; $i++) {
+            Product::create([
+                'category_id' => $beauty->id,
+                'name' => "Beauty Product {$i}",
+                'slug' => "beauty-product-{$i}",
+                'brand' => 'Glow',
+                'price' => 25000,
+                'stock' => 10,
+                'status' => 'active',
+                'images' => ["https://cdn.example.com/b{$i}.jpg"],
+            ]);
+        }
+
+        $resolved = app(AiTopPicksService::class)->resolveForHome(limit: 4);
+        $ids = $resolved->pluck('id')->all();
+        $this->assertContains($olderPhone->id, $ids);
     }
 
     public function test_hybrid_fallback_runs_cleanly_when_openrouter_is_unavailable(): void

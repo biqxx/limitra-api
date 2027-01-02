@@ -7,6 +7,7 @@ use App\Jobs\RecordAnalyticsEvent;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
 use App\Models\Product\ProductVariant;
+use App\Services\AI\AiTopPicksService;
 use App\Services\Analytics\AnalyticsTrackingService;
 use App\Services\Catalog\CatalogCache;
 use App\Services\Catalog\ProductSearchService;
@@ -30,6 +31,7 @@ class ProductController extends BaseController
         private readonly ProductPricingService $pricing,
         private readonly ProductSearchService $search,
         private readonly CommissionResolutionService $commissionRules,
+        private readonly AiTopPicksService $topPicks,
     ) {}
 
     #[OA\Get(
@@ -71,6 +73,7 @@ class ProductController extends BaseController
             'on_sale' => ['nullable', 'boolean'],
             'featured' => ['nullable', 'boolean'],
             'bestseller' => ['nullable', 'boolean'],
+            'top_picks' => ['nullable', 'boolean'],
             'sort' => ['nullable', 'in:relevance,featured,newest,popular,rating,price,name,price-low,price-high,name-az'],
             'sort_by' => ['nullable', 'in:id,price,name,created_at,average_rating,review_count'],
             'sort_dir' => ['nullable', 'in:asc,desc'],
@@ -91,10 +94,19 @@ class ProductController extends BaseController
 
         $data = $this->catalogCache->rememberProducts('index', $request->query(), function () use ($request, $sortBy, $sortDir, $search, $useRelevanceSort, $minPrice, $maxPrice, $brands): array {
             $summary = $request->boolean('summary');
-            $products = ($summary
+            $isTopPicks = $request->boolean('top_picks');
+            $topPickIds = $isTopPicks ? $this->topPicks->resolveCuratedIds(AiTopPicksService::DEFAULT_CURATED_LIMIT) : [];
+            $preserveTopPicksOrder = $isTopPicks
+                && $topPickIds !== []
+                && $search === ''
+                && ! $request->filled('sort_by')
+                && in_array((string) $request->input('sort', 'relevance'), ['relevance', 'featured', ''], true);
+
+            $query = ($summary
                 ? Product::with('category', 'subcategory', 'productImages')->withCount('variants')
                 : Product::with('category.image', 'subcategory.image', 'productImages', 'variants'))
                 ->where('status', 'active')
+                ->when($isTopPicks, fn ($q) => $topPickIds !== [] ? $q->whereIn('id', $topPickIds) : $q->whereRaw('1 = 0'))
                 ->when($request->filled('subcategory_id'), fn ($q) => $q->where('subcategory_id', $request->integer('subcategory_id')))
                 ->when($request->filled('subcategory_slug'), fn ($q) => $q->whereHas('subcategory', fn ($subquery) => $subquery->where('slug', $request->input('subcategory_slug'))))
                 ->when($request->filled('category_id'), fn ($q) => $q->where('category_id', $request->integer('category_id')))
@@ -112,9 +124,20 @@ class ProductController extends BaseController
                 ->when($request->boolean('in_stock'), fn ($q) => $q->where('stock', '>', 0))
                 ->when($request->boolean('on_sale'), fn ($q) => $q->onSale())
                 ->when($request->boolean('featured'), fn ($q) => $q->where('is_featured', true))
-                ->when($request->boolean('bestseller'), fn ($q) => $q->where('is_bestseller', true))
-                ->orderBy($sortBy, $sortDir)
-                ->when($sortBy !== 'id', fn ($q) => $q->orderBy('id', 'desc'))
+                ->when($request->boolean('bestseller'), fn ($q) => $q->where('is_bestseller', true));
+
+            if ($preserveTopPicksOrder) {
+                $cases = [];
+                foreach ($topPickIds as $rank => $pid) {
+                    $cases[] = 'WHEN '.(int) $pid.' THEN '.(int) $rank;
+                }
+                $query->orderByRaw('CASE id '.implode(' ', $cases).' ELSE '.count($topPickIds).' END ASC');
+            } else {
+                $query->orderBy($sortBy, $sortDir)
+                    ->when($sortBy !== 'id', fn ($q) => $q->orderBy('id', 'desc'));
+            }
+
+            $products = $query
                 ->paginate($request->integer('per_page', 20))
                 ->withQueryString();
 

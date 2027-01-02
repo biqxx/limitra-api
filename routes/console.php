@@ -114,3 +114,9 @@ Schedule::command('redstar:sync-shipments')
     ->withoutOverlapping()
     ->onOneServer()
     ->name('redstar:sync-shipments');
+
+Schedule::command('ai:refresh-top-picks')
+    ->dailyAt('04:00')
+    ->withoutOverlapping()
+    ->onOneServer()
+    ->name('ai:refresh-top-picks');

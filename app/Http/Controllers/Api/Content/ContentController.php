@@ -12,6 +12,7 @@ use App\Models\Content\Video;
 use App\Models\Microstore\Microstore;
 use App\Models\Product\Category;
 use App\Models\Product\Product;
+use App\Services\AI\AiTopPicksService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -46,13 +47,13 @@ class ContentController extends BaseController
         return $this->success($entry)->header('Cache-Control', self::PUBLIC_CACHE_CONTROL);
     }
 
-    public function home(Request $request): JsonResponse
+    public function home(Request $request, AiTopPicksService $topPicksService): JsonResponse
     {
         $channel = (string) $request->input('channel', 'web');
         $version = (string) Cache::get('storefront:home:version', '1');
-        $cacheKey = "storefront:home:4:v{$version}:{$channel}";
+        $cacheKey = "storefront:home:5:v{$version}:{$channel}";
 
-        $payload = Cache::remember($cacheKey, 1800, function () use ($channel, $request): array {
+        $payload = Cache::remember($cacheKey, 1800, function () use ($channel, $request, $topPicksService): array {
             $now = now();
             $allCategories = Category::with([
                 'image',
@@ -118,6 +119,9 @@ class ContentController extends BaseController
                 $flashDeals = $flashDeals->concat($extraDeals);
             }
 
+            $flashDealIds = $flashDeals->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+            $topPicks = $topPicksService->resolveForHome(excludeIds: $flashDealIds, limit: AiTopPicksService::DEFAULT_LIMIT);
+
             $featuredProducts = Product::query()
                 ->with($summaryRelations)
                 ->withCount('variants')
@@ -127,7 +131,10 @@ class ContentController extends BaseController
                 ->limit(8)
                 ->get();
             if ($featuredProducts->isEmpty()) {
-                $featuredProducts = Product::query()
+                $flashDealIds = $flashDeals->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+            $topPicks = $topPicksService->resolveForHome(excludeIds: $flashDealIds, limit: AiTopPicksService::DEFAULT_LIMIT);
+
+            $featuredProducts = Product::query()
                     ->with($summaryRelations)
                     ->withCount('variants')
                     ->where('status', 'active')
@@ -194,6 +201,7 @@ class ContentController extends BaseController
                 'categories' => $featuredCategories,
                 'full_categories' => CategoryResource::collection($allCategories)->resolve($request),
                 'featured_products' => ProductResource::collection($featuredProducts)->resolve($request),
+                'top_picks' => ProductResource::collection($topPicks)->resolve($request),
                 'flash_deals' => ProductResource::collection($flashDeals)->resolve($request),
                 'trending_products' => ProductResource::collection($trendingProducts)->resolve($request),
                 'new_arrivals' => ProductResource::collection($newArrivals)->resolve($request),

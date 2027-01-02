@@ -2,14 +2,12 @@
 
 namespace App\Services\Microstore;
 
-use App\Models\Affiliate\Affiliate;
 use App\Models\Commission\CommissionChannelConfig;
 use App\Models\Commission\StoreCommission;
 use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreEvent;
 use App\Models\Microstore\MicrostoreProduct;
 use App\Models\Order\Order;
-use App\Services\AffiliateService;
 use App\Services\Commission\CommissionResolutionService;
 use App\Services\Settings\BusinessSettingsService;
 use Illuminate\Database\Eloquent\Builder;
@@ -19,7 +17,6 @@ class MicrostoreAttributionService
 {
     public function __construct(
         private readonly BusinessSettingsService $settings,
-        private readonly AffiliateService $affiliates,
         private readonly CommissionResolutionService $commissionRules,
     ) {}
 
@@ -310,17 +307,6 @@ class MicrostoreAttributionService
                 ],
                 'created_at' => now(),
             ]);
-
-            $creatorAffiliate = Affiliate::query()
-                ->where('user_id', $lockedStore->user_id)
-                ->where('status', 'active')
-                ->first();
-
-            if ($creatorAffiliate) {
-                $attributedOrder = clone $order;
-                $attributedOrder->setRelation('items', $matchingItems);
-                $this->affiliates->recordSales($attributedOrder, $creatorAffiliate->code, scopeToItems: true);
-            }
         });
     }
 

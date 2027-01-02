@@ -19,6 +19,7 @@ Route::middleware(['auth:api', 'active.session', 'permission:microstores.manage'
         Route::post('/', [MicrostoreAdminController::class, 'store'])->defaults('storeType', 'microstore')->name('store');
         Route::get('payouts/withdrawals', [MicrostoreAdminController::class, 'withdrawals'])->defaults('storeType', 'microstore')->name('withdrawals');
         Route::patch('payouts/withdrawals/{withdrawal}', [MicrostoreAdminController::class, 'updateWithdrawal'])->defaults('storeType', 'microstore')->name('withdrawals.update');
+        Route::post('{microstore}/payouts', [MicrostoreAdminController::class, 'recordPayout'])->defaults('storeType', 'microstore')->name('payouts.store');
         Route::patch('{microstore}', [MicrostoreAdminController::class, 'update'])->defaults('storeType', 'microstore')->name('update');
         Route::post('{microstore}/moderate', [MicrostoreAdminController::class, 'moderate'])->defaults('storeType', 'microstore')->name('moderate');
         Route::patch('{microstore}/feature', [MicrostoreAdminController::class, 'toggleFeatured'])->defaults('storeType', 'microstore')->name('feature');
@@ -40,6 +41,7 @@ Route::middleware(['auth:api', 'active.session', 'permission:celebrity_stores.ma
         Route::post('/', [MicrostoreAdminController::class, 'store'])->defaults('storeType', 'celebrity')->name('store');
         Route::get('payouts/withdrawals', [MicrostoreAdminController::class, 'withdrawals'])->defaults('storeType', 'celebrity')->name('withdrawals');
         Route::patch('payouts/withdrawals/{withdrawal}', [MicrostoreAdminController::class, 'updateWithdrawal'])->defaults('storeType', 'celebrity')->name('withdrawals.update');
+        Route::post('{microstore}/payouts', [MicrostoreAdminController::class, 'recordPayout'])->defaults('storeType', 'celebrity')->name('payouts.store');
         Route::patch('{microstore}', [MicrostoreAdminController::class, 'update'])->defaults('storeType', 'celebrity')->name('update');
         Route::post('{microstore}/moderate', [MicrostoreAdminController::class, 'moderate'])->defaults('storeType', 'celebrity')->name('moderate');
         Route::patch('{microstore}/feature', [MicrostoreAdminController::class, 'toggleFeatured'])->defaults('storeType', 'celebrity')->name('feature');

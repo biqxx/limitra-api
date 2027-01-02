@@ -190,15 +190,18 @@ class OrderCreationTest extends TestCase
             'amount' => 100,
             'payout_details' => ['bank_name' => 'Test Bank', 'account_number' => '1111111111', 'account_name' => 'Store Owner'],
         ];
-        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertUnprocessable();
+        // Self-service withdrawal requests are disabled; payouts are recorded manually by admins.
+        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertForbidden();
 
         $order->update(['payment_status' => 'paid']);
-        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertUnprocessable();
+        $this->getJson("/api/v1/{$prefix}/earnings")->assertOk()->assertJsonPath('data.available_balance', 0);
         $order->shipment()->create([
             'courier' => 'fixture', 'tracking_number' => 'FIXTURE-1', 'status' => 'delivered',
             'shipped_at' => now(), 'delivered_at' => now(),
         ]);
-        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertCreated();
+        $this->getJson("/api/v1/{$prefix}/earnings")->assertOk()
+            ->assertJsonPath('data.available_balance', fn ($v) => (float) $v > 0);
+        $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertForbidden();
 
         $store->update(['moderation_status' => 'suspended']);
         $this->postJson("/api/v1/{$prefix}/withdrawals", $withdrawal)->assertForbidden();

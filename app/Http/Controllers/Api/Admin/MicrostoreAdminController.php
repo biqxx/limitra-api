@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Api\BaseController;
+use App\Http\Controllers\Api\Microstore\MicrostoreDashboardController;
 use App\Models\Microstore\Microstore;
 use App\Models\Microstore\MicrostoreProduct;
 use App\Models\Microstore\MicrostoreWithdrawal;
@@ -17,7 +18,10 @@ use Illuminate\Validation\ValidationException;
 
 class MicrostoreAdminController extends BaseController
 {
-    public function __construct(private readonly AuditEventService $auditEvents) {}
+    public function __construct(
+        private readonly AuditEventService $auditEvents,
+        private readonly MicrostoreDashboardController $dashboard,
+    ) {}
 
     public function index(Request $request): JsonResponse
     {
@@ -78,6 +82,10 @@ class MicrostoreAdminController extends BaseController
             'items' => $paginator->getCollection()->each(function (Microstore $store): void {
                 $store->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS);
                 $store->setAttribute('owner_phone', $store->user?->profile?->phone);
+                $summary = $this->dashboard->computeEarningsSummary($store);
+                $store->setAttribute('available_balance', $summary['available_balance']);
+                $store->setAttribute('settled_earnings', $summary['settled_earnings']);
+                $store->setAttribute('withdrawn_total', $summary['withdrawn_total']);
             }),
             'summary' => [
                 'total' => (int) ($summaryRow->total ?? 0),
@@ -196,6 +204,10 @@ class MicrostoreAdminController extends BaseController
             'curatedProducts.product',
         ])->makeVisible(Microstore::SOCIAL_APPLICATION_FIELDS);
         $microstore->setAttribute('owner_phone', $microstore->user?->profile?->phone);
+        $summary = $this->dashboard->computeEarningsSummary($microstore);
+        $microstore->setAttribute('available_balance', $summary['available_balance']);
+        $microstore->setAttribute('settled_earnings', $summary['settled_earnings']);
+        $microstore->setAttribute('withdrawn_total', $summary['withdrawn_total']);
 
         return $this->success($microstore);
     }
@@ -371,6 +383,73 @@ class MicrostoreAdminController extends BaseController
         });
 
         return $this->success($updated, 'Withdrawal updated.');
+    }
+
+    public function recordPayout(Request $request, Microstore $microstore): JsonResponse
+    {
+        $this->assertRouteStoreType($request, $microstore);
+
+        $data = $request->validate([
+            'amount' => ['required', 'numeric', 'min:100'],
+            'payout_reference' => ['required', 'string', 'max:100', Rule::unique('microstore_withdrawals', 'payout_reference')],
+            'bank_name' => ['nullable', 'string', 'max:120'],
+            'account_number' => ['nullable', 'string', 'max:40'],
+            'account_name' => ['nullable', 'string', 'max:150'],
+            'notes' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $amount = round((float) $data['amount'], 2);
+
+        $result = DB::transaction(function () use ($request, $microstore, $data, $amount): array {
+            $lockedStore = Microstore::query()->whereKey($microstore->id)->lockForUpdate()->firstOrFail();
+            $summary = $this->dashboard->computeEarningsSummary($lockedStore);
+
+            if ($amount > $summary['available_balance']) {
+                throw ValidationException::withMessages([
+                    'amount' => ['Payout amount exceeds available store balance (₦'.number_format($summary['available_balance'], 2).').'],
+                ]);
+            }
+
+            $payout = MicrostoreWithdrawal::create([
+                'microstore_id' => $lockedStore->id,
+                'user_id' => $lockedStore->user_id,
+                'amount' => $amount,
+                'currency' => 'NGN',
+                'status' => 'paid',
+                'payout_method' => 'bank_transfer',
+                'payout_details' => array_filter([
+                    'bank_name' => $data['bank_name'] ?? null,
+                    'account_number' => $data['account_number'] ?? null,
+                    'account_name' => $data['account_name'] ?? null,
+                ], static fn ($value) => $value !== null && $value !== ''),
+                'reference' => 'MSW-'.strtoupper(Str::random(10)),
+                'payout_reference' => $data['payout_reference'],
+                'notes' => $data['notes'] ?? null,
+                'processed_at' => now(),
+            ]);
+
+            $this->auditEvents->record(
+                action: 'microstore.payout.recorded',
+                actor: $request->user('api'),
+                subject: $payout,
+                reason: 'Manual monthly payout marked paid',
+                after: [
+                    'microstore_id' => $lockedStore->id,
+                    'amount' => $amount,
+                    'payout_reference' => $data['payout_reference'],
+                    'status' => 'paid',
+                ],
+            );
+
+            $updatedSummary = $this->dashboard->computeEarningsSummary($lockedStore);
+
+            return [
+                'payout' => $payout,
+                'available_balance' => $updatedSummary['available_balance'],
+            ];
+        });
+
+        return $this->success($result, 'Payout marked as paid.', 201);
     }
 
     private function assertRouteStoreType(Request $request, Microstore $microstore): void

@@ -580,22 +580,32 @@ class MicrostoreDomainTest extends TestCase
         $payload = ['amount' => 500, 'payout_details' => [
             'bank_name' => 'Test Bank', 'account_number' => '0012345678', 'account_name' => 'Test Owner',
         ]];
-        $firstRequest = $this->postJson('/api/v1/my-microstore/withdrawals', $payload)->assertCreated()->json('data.id');
-        $secondRequest = $this->postJson('/api/v1/my-microstore/withdrawals', $payload)->assertCreated()->json('data.id');
-        $this->getJson('/api/v1/my-microstore/withdrawals')->assertOk()->assertJsonPath('data.available_balance', 3500);
+        // Owners can no longer self-request withdrawals; payouts are paid manually and recorded by admins.
+        $this->postJson('/api/v1/my-microstore/withdrawals', $payload)->assertForbidden();
 
-        $queue = '/api/v1/admin/microstores/payouts/withdrawals';
-        $this->getJson($queue)->assertForbidden();
-        $this->actingAs($this->admin, 'api')->getJson($queue.'?status=pending')->assertOk()->assertJsonCount(2, 'data.items');
-        $this->patchJson("/api/v1/admin/celebrity-stores/payouts/withdrawals/{$firstRequest}", ['status' => 'approved'])->assertNotFound();
-        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'paid', 'payout_reference' => 'TRANSFER-001'])->assertConflict();
-        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'approved'])->assertOk();
-        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'paid'])->assertUnprocessable();
-        $this->patchJson("{$queue}/{$firstRequest}", ['status' => 'paid', 'payout_reference' => 'TRANSFER-001'])->assertOk()
-            ->assertJsonPath('data.payout_reference', 'TRANSFER-001');
-        $this->patchJson("{$queue}/{$secondRequest}", ['status' => 'rejected', 'reason' => 'Incorrect account name'])->assertOk();
+        $payoutUrl = "/api/v1/admin/microstores/{$first->id}/payouts";
+        $this->getJson('/api/v1/admin/microstores/payouts/withdrawals')->assertForbidden();
+        $this->actingAs($this->admin, 'api')
+            ->postJson($payoutUrl, ['amount' => 5000, 'payout_reference' => 'TOO-HIGH'])
+            ->assertUnprocessable();
+        $this->postJson($payoutUrl, [
+            'amount' => 1500,
+            'payout_reference' => 'TRANSFER-001',
+            'bank_name' => 'Test Bank',
+            'account_number' => '0012345678',
+            'account_name' => 'Test Owner',
+        ])->assertCreated()
+            ->assertJsonPath('data.payout.status', 'paid')
+            ->assertJsonPath('data.payout.payout_reference', 'TRANSFER-001')
+            ->assertJsonPath('data.available_balance', 3000);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/v1/admin/microstores/payouts/withdrawals?status=paid')
+            ->assertOk()
+            ->assertJsonCount(1, 'data.items');
+
         $this->actingAs($this->creator, 'api')->getJson('/api/v1/my-microstore/withdrawals')
-            ->assertOk()->assertJsonPath('data.available_balance', 4000);
+            ->assertOk()->assertJsonPath('data.available_balance', 3000);
 
         $attribution->reverseOrder($order, 'order_fully_refunded');
         $attribution->reverseOrder($order, 'order_fully_refunded');
@@ -658,5 +668,64 @@ class MicrostoreDomainTest extends TestCase
             ->patchJson('/api/v1/profile', ['phone' => '+234 803-111-2222'])
             ->assertOk()
             ->assertJsonPath('data.phone', '+2348031112222');
+    }
+
+    public function test_store_order_does_not_double_credit_owner_affiliate_account(): void
+    {
+        $affiliate = \App\Models\Affiliate\Affiliate::create([
+            'user_id' => $this->creator->id,
+            'code' => 'OWNER-AFF-1',
+            'status' => 'active',
+        ]);
+        $store = Microstore::create([
+            'user_id' => $this->creator->id,
+            'type' => 'microstore',
+            'name' => 'No Overlap Store',
+            'slug' => 'no-overlap-store',
+            'status' => 'active',
+            'moderation_status' => 'approved',
+        ]);
+        $store->curatedProducts()->create(['product_id' => $this->product1->id]);
+
+        $buyer = User::factory()->create(['role' => 'user']);
+        $order = Order::create([
+            'user_id' => $buyer->id,
+            'microstore_id' => $store->id,
+            'number' => 'LMT-NO-OVERLAP-1',
+            'currency' => 'NGN',
+            'subtotal' => 45000,
+            'discount_total' => 0,
+            'credit_total' => 0,
+            'shipping_total' => 0,
+            'grand_total' => 45000,
+            'total_amount' => 45000,
+            'status' => 'confirmed',
+            'payment_status' => 'paid',
+            'fulfilment_status' => 'unfulfilled',
+            'payment_method' => 'card',
+            'contact_email' => $buyer->email,
+            'delivery_method' => 'standard',
+            'shipping_address' => ['city' => 'Lagos'],
+        ]);
+        $order->items()->create([
+            'microstore_id' => $store->id,
+            'product_id' => $this->product1->id,
+            'product_name' => $this->product1->name,
+            'quantity' => 1,
+            'unit_price' => 45000,
+            'price_at_purchase' => 45000,
+            'line_total' => 45000,
+        ]);
+
+        app(MicrostoreAttributionService::class)->recordOrder($order);
+
+        $this->assertDatabaseHas('store_commissions', [
+            'microstore_id' => $store->id,
+            'order_id' => $order->id,
+        ]);
+        $this->assertDatabaseMissing('affiliate_sales', [
+            'affiliate_id' => $affiliate->id,
+            'order_id' => $order->id,
+        ]);
     }
 }

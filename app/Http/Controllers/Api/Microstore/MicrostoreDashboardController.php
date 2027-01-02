@@ -436,44 +436,9 @@ class MicrostoreDashboardController extends BaseController
     )]
     public function requestWithdrawal(Request $request): JsonResponse
     {
-        $microstore = $this->ownedStoreOrFail($request);
-        $user = $request->user('api');
+        $this->ownedStoreOrFail($request);
 
-        $validated = $request->validate([
-            'amount' => ['required', 'numeric', 'min:100'],
-            'payout_method' => ['nullable', 'string', 'max:50'],
-            'payout_details' => ['required', 'array:bank_name,account_number,account_name'],
-            'payout_details.bank_name' => ['required', 'string', 'max:120'],
-            'payout_details.account_number' => ['required', 'string', 'max:40'],
-            'payout_details.account_name' => ['required', 'string', 'max:150'],
-            'notes' => ['nullable', 'string', 'max:500'],
-        ]);
-
-        $amount = round((float) $validated['amount'], 2);
-
-        $withdrawal = DB::transaction(function () use ($microstore, $user, $validated, $amount): MicrostoreWithdrawal {
-            $store = Microstore::whereKey($microstore->id)->lockForUpdate()->firstOrFail();
-            abort_unless($store->isPubliclyActive(), 403, 'The store must be approved and active to request a withdrawal.');
-            $summary = $this->computeEarningsSummary($microstore);
-
-            if ($amount > $summary['available_balance']) {
-                abort(422, 'Requested amount exceeds available store balance.');
-            }
-
-            return MicrostoreWithdrawal::create([
-                'microstore_id' => $microstore->id,
-                'user_id' => $user->id,
-                'amount' => $amount,
-                'currency' => 'NGN',
-                'status' => 'pending',
-                'payout_method' => $validated['payout_method'] ?? 'bank_transfer',
-                'payout_details' => $validated['payout_details'],
-                'reference' => 'MSW-'.strtoupper(Str::random(10)),
-                'notes' => $validated['notes'] ?? null,
-            ]);
-        });
-
-        return $this->success($withdrawal, 'Withdrawal request submitted.', 201);
+        return $this->error('Withdrawal requests are disabled. Payouts are processed manually by the Limitra team on the 15th of each month.', 403);
     }
 
     #[OA\Get(
@@ -573,9 +538,9 @@ class MicrostoreDashboardController extends BaseController
     }
 
     /**
-     * @return array<string, float>
+     * @return array<string, float|string>
      */
-    private function computeEarningsSummary(Microstore $microstore): array
+    public function computeEarningsSummary(Microstore $microstore): array
     {
         $channel = CommissionChannelConfig::channelForMicrostoreType($microstore->type);
         $ctx = $this->commissionRules->buildContext()[$channel] ?? null;
